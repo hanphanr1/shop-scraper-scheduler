@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import hmac
 import json
 import threading
 from collections import deque
+from http import HTTPStatus
 from typing import Any, Final
 
 from fastapi import Depends, FastAPI, Request
@@ -15,10 +17,24 @@ from shop_scraper.clock import Clock, SystemClock
 
 MAX_TEXT_LENGTH: Final[int] = 4096
 
+_BOT_IDENTITY: Final[dict[str, Any]] = {
+    "id": 100001,
+    "is_bot": True,
+    "first_name": "Northwind Alerts",
+    "username": "northwind_alerts_bot",
+}
+
 
 async def _read_raw_body(request: Request) -> bytes:
     """Read raw request bytes so the endpoint controls all payload parsing."""
     return await request.body()
+
+
+def _status_description(status_code: int) -> str:
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Error"
 
 
 def _error_response(
@@ -44,6 +60,19 @@ def _unauthorized_response() -> JSONResponse:
 
 def _bad_request_response(description: str) -> JSONResponse:
     return _error_response(400, description)
+
+
+def _fault_response(status_code: int, retry_after: int) -> JSONResponse:
+    description = _status_description(status_code)
+    if status_code == 429:
+        effective_retry_after = max(0, retry_after)
+        return _error_response(
+            429,
+            description,
+            parameters={"retry_after": effective_retry_after},
+            headers={"Retry-After": str(effective_retry_after)},
+        )
+    return _error_response(status_code, description)
 
 
 def _is_valid_token(candidate: str, expected_bytes: bytes) -> bool:
@@ -120,6 +149,17 @@ def create_app(
         if not _is_valid_token(bot_token, expected_token_bytes):
             return _unauthorized_response()
 
+        planned_status: int | None = None
+        current_retry_after = 1
+        with lock:
+            fail_plan: deque[int] = request.app.state.fail_plan
+            if fail_plan:
+                planned_status = int(fail_plan.popleft())
+                current_retry_after = int(request.app.state.retry_after)
+
+        if planned_status is not None:
+            return _fault_response(planned_status, current_retry_after)
+
         parsed = _parse_send_message_payload(raw_body)
         if isinstance(parsed, JSONResponse):
             return parsed
@@ -142,13 +182,33 @@ def create_app(
             status_code=200,
             content={
                 "ok": True,
-                "result": {
-                    "message_id": record["message_id"],
-                    "chat": {"id": record["chat"]["id"]},
-                    "text": record["text"],
-                    "date": record["date"],
-                },
+                "result": copy.deepcopy(record),
             },
         )
+
+    @app.get("/bot{bot_token}/getMe")
+    def get_me(bot_token: str) -> JSONResponse:
+        if not _is_valid_token(bot_token, expected_token_bytes):
+            return _unauthorized_response()
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "result": dict(_BOT_IDENTITY)},
+        )
+
+    @app.get("/bot{bot_token}/messages")
+    def list_messages(bot_token: str, request: Request) -> JSONResponse:
+        if not _is_valid_token(bot_token, expected_token_bytes):
+            return _unauthorized_response()
+        with lock:
+            messages: list[dict[str, Any]] = request.app.state.messages
+            snapshot = copy.deepcopy(list(messages))
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "result": snapshot},
+        )
+
+    @app.get("/healthz")
+    def healthz() -> JSONResponse:
+        return JSONResponse(status_code=200, content={"status": "ok"})
 
     return app

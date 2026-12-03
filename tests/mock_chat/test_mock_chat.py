@@ -220,3 +220,145 @@ def test_send_message_accepts_max_length_4096_and_preserves_id_sequence() -> Non
     assert result["message_id"] == 1
     assert result["text"] == max_text
     assert len(app.state.messages) == 1
+
+
+def test_fail_plan_consumes_codes_in_order_and_returns_retry_after_on_429() -> None:
+    app = create_app(TEST_TOKEN)
+    app.state.retry_after = 7
+    app.state.fail_plan.extend([503, 500, 429])
+    client = TestClient(app)
+
+    # Wrong token must not consume fail_plan.
+    unauth = client.post(
+        "/botwrong/sendMessage",
+        json={"chat_id": "room-1", "text": "hello"},
+    )
+    assert unauth.status_code == 401
+    assert list(app.state.fail_plan) == [503, 500, 429]
+
+    r1 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "attempt 1"},
+    )
+    assert r1.status_code == 503
+    assert r1.json() == {
+        "ok": False,
+        "error_code": 503,
+        "description": "Service Unavailable",
+    }
+
+    r2 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "attempt 2"},
+    )
+    assert r2.status_code == 500
+    assert r2.json() == {
+        "ok": False,
+        "error_code": 500,
+        "description": "Internal Server Error",
+    }
+
+    r3 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "attempt 3"},
+    )
+    assert r3.status_code == 429
+    assert r3.headers["retry-after"] == "7"
+    assert r3.json() == {
+        "ok": False,
+        "error_code": 429,
+        "description": "Too Many Requests",
+        "parameters": {"retry_after": 7},
+    }
+
+    assert app.state.messages == []
+    assert len(app.state.fail_plan) == 0
+
+    r4 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "attempt 4"},
+    )
+    assert r4.status_code == 200
+    assert r4.json()["result"]["message_id"] == 1
+    assert len(app.state.messages) == 1
+
+
+def test_fail_plan_works_when_reassigned_as_new_deque() -> None:
+    app = create_app(TEST_TOKEN)
+    app.state.fail_plan = deque([429])
+    app.state.retry_after = 3
+    client = TestClient(app)
+
+    resp = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "hello"},
+    )
+    assert resp.status_code == 429
+    assert resp.json()["parameters"] == {"retry_after": 3}
+
+
+def test_get_me_returns_fictional_identity_and_enforces_token() -> None:
+    app = create_app(TEST_TOKEN)
+    app.state.fail_plan.append(503)
+    client = TestClient(app)
+
+    bad = client.get("/botwrong-token/getMe")
+    assert bad.status_code == 401
+    assert bad.json() == {
+        "ok": False,
+        "error_code": 401,
+        "description": "Unauthorized",
+    }
+
+    ok = client.get(f"/bot{TEST_TOKEN}/getMe")
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["ok"] is True
+    result = body["result"]
+    assert isinstance(result["id"], int)
+    assert result["is_bot"] is True
+    assert isinstance(result["first_name"], str) and result["first_name"]
+    assert isinstance(result["username"], str) and result["username"]
+    # getMe must not consume fail_plan.
+    assert list(app.state.fail_plan) == [503]
+
+
+def test_messages_endpoint_lists_recorded_messages_and_enforces_token() -> None:
+    app = create_app(TEST_TOKEN)
+    client = TestClient(app)
+
+    bad = client.get("/botwrong-token/messages")
+    assert bad.status_code == 401
+    assert bad.json() == {
+        "ok": False,
+        "error_code": 401,
+        "description": "Unauthorized",
+    }
+
+    empty = client.get(f"/bot{TEST_TOKEN}/messages")
+    assert empty.status_code == 200
+    assert empty.json() == {"ok": True, "result": []}
+
+    sent1 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "first"},
+    ).json()["result"]
+    sent2 = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-2", "text": "second"},
+    ).json()["result"]
+
+    listed1 = client.get(f"/bot{TEST_TOKEN}/messages")
+    listed2 = client.get(f"/bot{TEST_TOKEN}/messages")
+    assert listed1.status_code == 200
+    assert listed1.json() == {"ok": True, "result": [sent1, sent2]}
+    assert listed2.json() == listed1.json()
+
+
+def test_healthz_returns_ok_without_token() -> None:
+    app = create_app(TEST_TOKEN)
+    client = TestClient(app)
+
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
