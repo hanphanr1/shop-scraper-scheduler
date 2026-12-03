@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from shop_scraper.clock import Clock
+from shop_scraper.clock import Clock, FixedClock
 from shop_scraper.db.models import Alert, Change, Run
 from shop_scraper.schemas import (
     AlertStatus,
@@ -17,6 +18,8 @@ from shop_scraper.schemas import (
     RunTrigger,
     StockState,
 )
+from shop_scraper.storage.detect import detect_changes
+from shop_scraper.storage.ingest import IngestStats, store_records
 
 DEFAULT_TARGET_URL = "http://127.0.0.1:8611/"
 
@@ -133,3 +136,55 @@ def make_alert(
     session.add(alert)
     session.flush()
     return alert
+
+
+def seed_day(
+    session: Session,
+    obs_day: date,
+    records: Sequence[ProductRecord],
+    *,
+    rejects: Sequence[RejectRecord] = (),
+    complete: bool = True,
+    trigger: RunTrigger = RunTrigger.CLI,
+    target_url: str = DEFAULT_TARGET_URL,
+    clock: Clock | None = None,
+) -> tuple[Run, IngestStats, list[Change]]:
+    """Create a run, store records/rejects, detect changes, and finalise run counts."""
+    effective_clock = (
+        clock
+        if clock is not None
+        else FixedClock(
+            start=datetime(obs_day.year, obs_day.month, obs_day.day, 0, 0, 0, tzinfo=UTC),
+            step=timedelta(seconds=1),
+        )
+    )
+    run = make_run(
+        session,
+        target_url=target_url,
+        trigger=trigger,
+        status=RunStatus.RUNNING,
+        obs_day=obs_day,
+        clock=effective_clock,
+    )
+    stats = store_records(session, run, obs_day, records, rejects, effective_clock)
+    changes = detect_changes(
+        session,
+        run,
+        stats.inserted_ids,
+        complete=complete,
+        clock=effective_clock,
+    )
+    run.items_seen = len(records) + len(rejects)
+    run.items_valid = len(records)
+    run.observations_inserted = len(stats.inserted_ids)
+    run.rejects_count = stats.rejects_count
+    run.changes_count = len(changes)
+    if complete and not rejects:
+        run.status = RunStatus.SUCCESS.value
+    elif records:
+        run.status = RunStatus.PARTIAL.value
+    else:
+        run.status = RunStatus.FAILED.value
+    run.finished_at = effective_clock.now()
+    session.flush()
+    return run, stats, changes
