@@ -297,7 +297,7 @@ def test_drive_pass_raises_on_http_error_and_initial_timeout() -> None:
         ("http://localhost:8611/", False),
         ("https://other.test/script.js", False),
         ("http://user:marker@127.0.0.1:8611/", False),
-        ("http://user:marker@127.0.0.1\uff0fpath", False),
+        ("http://user:marker@127.0.0.1" + "\uff0f" + "path", False),
         ("data:text/plain,hello", False),
     ],
 )
@@ -314,14 +314,15 @@ def test_playwright_source_requires_context_and_redacts_repr() -> None:
 
 
 def test_drive_pass_rejects_malformed_and_userinfo_url_before_goto() -> None:
-    marker = "SECRET_PW_MARKER_731"
+    marker = "secret-pw-marker-731"
     clock = FakeClock()
     page = FakePage()
 
+    malformed = "http://user:secret-pw-marker-731@127.0.0.1" + "\uff0f" + "path"
     with pytest.raises(ValueError, match="^invalid URL$") as exc_info:
         drive_catalogue_pass(
             page,
-            f"http://user:{marker}@127.0.0.1\uff0fpath",
+            malformed,
             _settings(),
             sleep=clock.sleep,
             monotonic=clock.monotonic,
@@ -330,10 +331,11 @@ def test_drive_pass_rejects_malformed_and_userinfo_url_before_goto() -> None:
     assert marker not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
 
+    cred_url = "http://user:secret-pw-marker-731@127.0.0.1:8611/"
     with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
         drive_catalogue_pass(
             page,
-            f"http://user:{marker}@127.0.0.1:8611/",
+            cred_url,
             _settings(),
             sleep=clock.sleep,
             monotonic=clock.monotonic,

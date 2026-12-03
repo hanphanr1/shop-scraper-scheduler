@@ -59,10 +59,10 @@ def _settings(**overrides: object) -> Settings:
 
 
 def test_rendered_page_repr_excludes_html_and_url_credentials() -> None:
-    marker = "SECRET_URL_CRED_551"
+    marker = "secret-url-cred-551"
     page = RenderedPage(
         html=f"<html><body>{marker}</body></html>",
-        final_url=f"http://user:{marker}@127.0.0.1:8611/?token={marker}",
+        final_url="http://user:secret-url-cred-551@127.0.0.1:8611/?token=secret-url-cred-551",
         in_page_retries=1,
     )
     assert marker not in repr(page)
@@ -226,12 +226,14 @@ def test_incomplete_pass_then_failures_produces_partial_result() -> None:
 
 
 def test_all_attempts_failing_returns_sanitized_error_without_secrets() -> None:
-    marker = "SECRET_ERR_TOKEN_909"
+    marker = "secret-err-token-909"
     source = StubSource(
         [
             PageFetchError(
                 "nav_error",
-                f"failed on http://user:{marker}@127.0.0.1:8611/bot{marker}/x?secret={marker}",
+                "failed on "
+                "http://user:secret-err-token-909@127.0.0.1:8611/"
+                "botsecret-err-token-909/x?secret=secret-err-token-909",
             ),
             RuntimeError(f"raw exception with {marker} and <html>secret page</html>"),
         ]
@@ -258,10 +260,12 @@ def test_all_attempts_failing_returns_sanitized_error_without_secrets() -> None:
 
 
 def test_page_fetch_error_sanitizes_url_and_secrets_in_message() -> None:
-    marker = "SECRET_FETCH_MARKER_612"
+    marker = "secret-fetch-marker-612"
     err = PageFetchError(
         "nav_error",
-        f"navigation failed for http://user:{marker}@127.0.0.1:8611/bot{marker}/?k={marker}",
+        "navigation failed for "
+        "http://user:secret-fetch-marker-612@127.0.0.1:8611/"
+        "botsecret-fetch-marker-612/?k=secret-fetch-marker-612",
     )
     assert err.code == "nav_error"
     assert marker not in str(err)

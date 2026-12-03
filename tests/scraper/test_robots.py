@@ -121,18 +121,20 @@ def test_robots_gate_handles_invalid_crawl_delay_safely() -> None:
 
 
 def test_robots_gate_rejects_malformed_and_userinfo_urls() -> None:
-    marker = "SECRET_ROBOTS_MARKER_334"
+    marker = "secret-robots-marker-334"
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"must not issue request: {request.url}")
 
     with _client_with_handler(handler) as client:
         gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        malformed = "http://user:secret-robots-marker-334@127.0.0.1" + "\uff0f" + "path"
         with pytest.raises(ValueError, match="^invalid URL$") as exc_info:
-            gate.check(f"http://user:{marker}@127.0.0.1\uff0fpath")
+            gate.check(malformed)
         assert marker not in str(exc_info.value)
         assert exc_info.value.__cause__ is None
 
+        cred_url = "http://user:secret-robots-marker-334@127.0.0.1:8611/"
         with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
-            gate.check(f"http://user:{marker}@127.0.0.1:8611/")
+            gate.check(cred_url)
         assert marker not in str(cred_exc.value)

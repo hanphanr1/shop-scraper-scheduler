@@ -110,7 +110,10 @@ def test_validate_stock_variants(stock_text: str, expected: StockState) -> None:
         ({"href": "http://127.0.0.1:9999/product/P0001"}, RejectReason.INVALID_URL),
         ({"href": "//other.test/product/P0001"}, RejectReason.INVALID_URL),
         ({"href": "http://user:pass@127.0.0.1:8611/product/P0001"}, RejectReason.INVALID_URL),
-        ({"href": "http://user:pass@127.0.0.1\uff0fproduct/P0001"}, RejectReason.INVALID_URL),
+        (
+            {"href": "http://user:pass@127.0.0.1" + "\uff0f" + "product/P0001"},
+            RejectReason.INVALID_URL,
+        ),
         ({"href": "/product/" + "a" * 2000}, RejectReason.INVALID_URL),
     ],
 )
@@ -133,20 +136,25 @@ def test_validate_same_origin_default_port_normalization() -> None:
 
 
 def test_validate_rejects_bad_target_url_without_leaking_credentials() -> None:
-    marker = "SECRET_VALIDATE_MARKER_882"
+    marker = "secret-validate-marker-882"
+    malformed = "http://user:secret-validate-marker-882@127.0.0.1" + "\uff0f" + "path"
     with pytest.raises(ValueError, match="^invalid URL$") as exc_info:
-        validate_items([], f"http://user:{marker}@127.0.0.1\uff0fpath")
+        validate_items([], malformed)
     assert marker not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
 
+    cred_url = "http://user:secret-validate-marker-882@127.0.0.1:8611/"
     with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
-        validate_items([], f"http://user:{marker}@127.0.0.1:8611/")
+        validate_items([], cred_url)
     assert marker not in str(cred_exc.value)
 
 
 def test_validate_sanitizes_secret_in_rejected_item_href() -> None:
-    marker = "SECRET_ITEM_MARKER_449"
-    item = _make_item(href=f"http://user:{marker}@127.0.0.1\uff0fbot{marker}/item")
+    marker = "secret-item-marker-449"
+    bad_href = (
+        "http://user:secret-item-marker-449@127.0.0.1" + "\uff0f" + "botsecret-item-marker-449/item"
+    )
+    item = _make_item(href=bad_href)
     records, rejects = validate_items([item], TARGET_URL)
     assert records == []
     assert len(rejects) == 1

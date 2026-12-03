@@ -133,13 +133,14 @@ def test_parse_bounded_date_and_declared_total(
 
 
 def test_parse_rejects_malformed_and_userinfo_base_url() -> None:
-    marker = "SECRET_PARSE_MARKER_771"
-    malformed = f"http://user:{marker}@127.0.0.1\uff0fpath"
+    marker = "secret-parse-marker-771"
+    malformed = "http://user:secret-parse-marker-771@127.0.0.1" + "\uff0f" + "path"
     with pytest.raises(ValueError, match="^invalid URL$") as exc_info:
         parse_catalogue("<main id='catalogue'></main>", malformed)
     assert marker not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
 
+    cred_url = "http://user:secret-parse-marker-771@127.0.0.1:8611/"
     with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
-        parse_catalogue("<main id='catalogue'></main>", f"http://user:{marker}@127.0.0.1:8611/")
+        parse_catalogue("<main id='catalogue'></main>", cred_url)
     assert marker not in str(cred_exc.value)
