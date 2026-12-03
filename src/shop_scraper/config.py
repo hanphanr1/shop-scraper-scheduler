@@ -78,6 +78,7 @@ class ShopConfig(BaseSettings):
         env_file=None,
         extra="ignore",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
     host: str = "127.0.0.1"
@@ -104,6 +105,7 @@ class Settings(BaseSettings):
         env_file=None,
         extra="ignore",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
     # Storage and paths

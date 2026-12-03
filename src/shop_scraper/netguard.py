@@ -36,7 +36,7 @@ def require_allowed_host(url: str, allowed: Iterable[str]) -> str:
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"} or not host:
-        raise ValueError(f"{url!r} must be an http(s) URL with a valid host")
+        raise ValueError("URL must be an http(s) URL with a valid host")
     allowed_set = {item.strip().lower() for item in allowed if item.strip()}
     if host not in allowed_set:
         allowed_display = ", ".join(sorted(allowed_set)) or "empty"

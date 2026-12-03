@@ -166,3 +166,39 @@ def test_backoff_cap_must_be_ge_base(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(backoff_base_seconds=5.0, backoff_cap_seconds=1.0)
     with pytest.raises(ValidationError, match="alert_backoff_cap_seconds"):
         Settings(alert_backoff_base_seconds=10.0, alert_backoff_cap_seconds=5.0)
+
+
+def test_validation_error_never_leaks_token_or_credential_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    synthetic_token = "synth-bot-token-448811"
+
+    # Direct kwargs (short input_value that Pydantic would otherwise render in full)
+    with pytest.raises(ValidationError) as direct_exc_info:
+        Settings(
+            chat_bot_token=SecretStr(synthetic_token),
+            target_url="https://disallowed.invalid/",
+        )
+    assert synthetic_token not in str(direct_exc_info.value)
+
+    monkeypatch.setenv("SCRAPER_CHAT_BOT_TOKEN", synthetic_token)
+    monkeypatch.setenv("SCRAPER_CHAT_BASE_URL", "http://127.0.0.1:8612")
+    monkeypatch.setenv("SCRAPER_CHAT_ID", "1001")
+    monkeypatch.setenv("SCRAPER_TARGET_URL", "https://disallowed.invalid/")
+
+    with pytest.raises(ValidationError) as exc_info:
+        load_settings()
+    assert synthetic_token not in str(exc_info.value)
+
+    # Credential-bearing invalid URL must not appear in validator messages
+    url_secret = "synth-url-secret-773311"
+    monkeypatch.setenv(
+        "SCRAPER_TARGET_URL",
+        f"ftp://operator:{url_secret}@127.0.0.1/bot{synthetic_token}",
+    )
+    with pytest.raises(ValidationError) as url_exc_info:
+        load_settings()
+    rendered_url_err = str(url_exc_info.value)
+    assert url_secret not in rendered_url_err
+    assert synthetic_token not in rendered_url_err
