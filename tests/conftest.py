@@ -1,0 +1,63 @@
+"""Shared pytest configuration, fixtures, and suite budget enforcement."""
+
+from __future__ import annotations
+
+import os
+import random
+import sys
+import time
+
+import pytest
+
+DEFAULT_SUITE_BUDGET_SECONDS = 45.0
+_SESSION_START_KEY: pytest.StashKey[float] = pytest.StashKey()
+
+
+def _is_xdist_worker(config: pytest.Config) -> bool:
+    return hasattr(config, "workerinput")
+
+
+def _budget_applies(config: pytest.Config) -> bool:
+    if _is_xdist_worker(config):
+        return False
+    markexpr = (getattr(config.option, "markexpr", "") or "").strip()
+    if "browser" in markexpr and "not browser" not in markexpr:
+        return False
+    return not ("integration" in markexpr and "not integration" not in markexpr)
+
+
+def _configured_budget_seconds() -> float:
+    raw = os.environ.get("SUITE_BUDGET_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_SUITE_BUDGET_SECONDS
+    return float(raw)
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    if _budget_applies(session.config):
+        session.config.stash[_SESSION_START_KEY] = time.monotonic()
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if not _budget_applies(session.config):
+        return
+    started = session.config.stash.get(_SESSION_START_KEY, None)
+    if started is None:
+        return
+    budget = _configured_budget_seconds()
+    if budget <= 0:
+        return
+    elapsed = time.monotonic() - started
+    if elapsed > budget and exitstatus == pytest.ExitCode.OK:
+        print(
+            f"\nERROR: Test suite exceeded budget: {elapsed:.2f}s > {budget:.2f}s "
+            "(SUITE_BUDGET_SECONDS)",
+            file=sys.stderr,
+        )
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture
+def rng() -> random.Random:
+    """Deterministic RNG for tests."""
+    return random.Random(20260101)
