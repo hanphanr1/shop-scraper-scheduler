@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from demo_shop.app import create_app
-from demo_shop.market import market_date, snapshot
+from demo_shop.market import MAX_MARKET_DAY, market_date, snapshot
 from shop_scraper.config import ShopConfig
 
 
@@ -189,3 +189,62 @@ def test_api_rejects_oversized_numeric_params_with_400(oversized: str) -> None:
     day_resp = client.get(f"/api/products/{listed_id}", params={"day": oversized})
     assert day_resp.status_code == 400
     assert day_resp.json() == {"error": "bad_request"}
+
+
+def test_supported_day_boundary_full_traversal_wall_clamp_and_detail_lookup() -> None:
+    # Out-of-range configured day is rejected upfront
+    with pytest.raises(ValueError):
+        create_app(ShopConfig(day=MAX_MARKET_DAY + 1))
+
+    # Wall clock advancing past MAX_MARKET_DAY clamps and supports full multi-page traversal
+    now = 0.0
+
+    def fake_monotonic() -> float:
+        return now
+
+    cfg = ShopConfig(
+        seed=20260101,
+        catalogue_size=30,
+        page_size=7,
+        clock="wall",
+        day=MAX_MARKET_DAY - 1,
+        day_seconds=60,
+    )
+    app = create_app(cfg, monotonic=fake_monotonic)
+    client = TestClient(app)
+
+    # Push wall clock far beyond MAX_MARKET_DAY -> clamps to MAX_MARKET_DAY
+    now = 60.0 * 250
+    assert app.state.market.current_day() == MAX_MARKET_DAY
+
+    expected = snapshot(cfg.seed, cfg.catalogue_size, MAX_MARKET_DAY)
+    collected: list[dict[str, object]] = []
+    cursor: str | None = None
+    pages = 0
+    while True:
+        params: dict[str, str | int] = {"limit": 7}
+        if cursor is not None:
+            params["cursor"] = cursor
+        resp = client.get("/api/products", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["market_day"] == MAX_MARKET_DAY
+        assert body["market_date"] == market_date(MAX_MARKET_DAY).isoformat()
+        collected.extend(body["items"])
+        pages += 1
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+
+    assert pages > 1
+    assert collected == [p.to_api_dict() for p in expected]
+
+    # Detail lookup accepts MAX_MARKET_DAY and rejects MAX_MARKET_DAY + 1
+    sample_id = expected[0].id
+    ok_detail = client.get(f"/api/products/{sample_id}", params={"day": str(MAX_MARKET_DAY)})
+    assert ok_detail.status_code == 200
+    assert ok_detail.json()["market_day"] == MAX_MARKET_DAY
+
+    bad_detail = client.get(f"/api/products/{sample_id}", params={"day": str(MAX_MARKET_DAY + 1)})
+    assert bad_detail.status_code == 400
+    assert bad_detail.json() == {"error": "bad_request"}

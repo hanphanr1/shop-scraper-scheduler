@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from demo_shop.faults import FaultPlan, missing_price_product_id
-from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
+from demo_shop.market import MAX_MARKET_DAY, MarketClock, ShopProduct, market_date, snapshot
 from shop_scraper.config import ShopConfig, load_shop_config
 from shop_scraper.logging_setup import (
     KeyValueFormatter,
@@ -34,7 +34,6 @@ from shop_scraper.netguard import require_loopback_bind
 from shop_scraper.schemas import PRODUCT_ID_PATTERN
 
 MAX_PAGE_LIMIT: Final[int] = 50
-MAX_MARKET_DAY: Final[int] = 10_000
 MAX_CURSOR_LENGTH: Final[int] = 256
 
 _ASCII_UINT_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")

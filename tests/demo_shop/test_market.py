@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from demo_shop.market import (
+    MAX_MARKET_DAY,
     MAX_PRICE_MINOR,
     MIN_PRICE_MINOR,
     MarketClock,
@@ -194,4 +195,38 @@ def test_market_clock_rejects_invalid_init() -> None:
     with pytest.raises(ValueError):
         MarketClock(initial_day=-1)
     with pytest.raises(ValueError):
+        MarketClock(initial_day=MAX_MARKET_DAY + 1)
+    with pytest.raises(ValueError):
         MarketClock(day_seconds=0)
+
+
+def test_supported_day_boundary_is_consistent_across_market_and_wall_clock() -> None:
+    assert market_date(MAX_MARKET_DAY) == date(2026, 1, 1) + timedelta(days=MAX_MARKET_DAY)
+    with pytest.raises(ValueError):
+        market_date(MAX_MARKET_DAY + 1)
+    with pytest.raises(ValueError):
+        snapshot(seed=20260101, size=10, day=MAX_MARKET_DAY + 1)
+
+    now = 0.0
+
+    def fake_monotonic() -> float:
+        return now
+
+    clock = MarketClock(
+        mode="wall",
+        initial_day=MAX_MARKET_DAY - 1,
+        day_seconds=60,
+        monotonic=fake_monotonic,
+    )
+    assert clock.current_day() == MAX_MARKET_DAY - 1
+
+    now = 60.0
+    assert clock.current_day() == MAX_MARKET_DAY
+
+    # Advancing far past the boundary clamps at MAX_MARKET_DAY
+    now = 60.0 * 500
+    assert clock.current_day() == MAX_MARKET_DAY
+    assert clock.current_date() == market_date(MAX_MARKET_DAY)
+
+    with pytest.raises(ValueError):
+        clock.set_day(MAX_MARKET_DAY + 1)

@@ -9,12 +9,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any, Final, Literal
 
 from demo_shop.catalogue import MAX_PRICE_MINOR, MIN_PRICE_MINOR, build_catalogue
 from shop_scraper.schemas import StockState
 
 MARKET_EPOCH: Final[date] = date(2026, 1, 1)
+MAX_MARKET_DAY: Final[int] = 3650
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,10 +46,14 @@ class ShopProduct:
         }
 
 
+def _validate_market_day(day: int, name: str = "day") -> None:
+    if day < 0 or day > MAX_MARKET_DAY:
+        raise ValueError(f"{name} must be between 0 and {MAX_MARKET_DAY}")
+
+
 def market_date(day: int) -> date:
     """Return the calendar date corresponding to market day n (2026-01-01 + n)."""
-    if day < 0:
-        raise ValueError("day must be >= 0")
+    _validate_market_day(day)
     return MARKET_EPOCH + timedelta(days=day)
 
 
@@ -113,15 +119,8 @@ def _step_stock_qty(stock_qty: int, rng: random.Random) -> int:
     return rng.randint(6, 40)
 
 
-def snapshot(seed: int, size: int, day: int) -> list[ShopProduct]:
-    """Pure function returning the listed catalogue with price and stock for a market day."""
-    if seed < 0:
-        raise ValueError("seed must be >= 0")
-    if size < 1:
-        raise ValueError("size must be >= 1")
-    if day < 0:
-        raise ValueError("day must be >= 0")
-
+@lru_cache(maxsize=64)
+def _snapshot_cached(seed: int, size: int, day: int) -> tuple[ShopProduct, ...]:
     base_items = build_catalogue(seed, size)
     listed: list[ShopProduct] = []
 
@@ -149,7 +148,17 @@ def snapshot(seed: int, size: int, day: int) -> list[ShopProduct]:
             )
         )
 
-    return listed
+    return tuple(listed)
+
+
+def snapshot(seed: int, size: int, day: int) -> list[ShopProduct]:
+    """Pure function returning the listed catalogue with price and stock for a market day."""
+    if seed < 0:
+        raise ValueError("seed must be >= 0")
+    if size < 1:
+        raise ValueError("size must be >= 1")
+    _validate_market_day(day)
+    return list(_snapshot_cached(seed, size, day))
 
 
 class MarketClock:
@@ -163,8 +172,7 @@ class MarketClock:
         day_seconds: int = 60,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        if initial_day < 0:
-            raise ValueError("initial_day must be >= 0")
+        _validate_market_day(initial_day, name="initial_day")
         if day_seconds < 1:
             raise ValueError("day_seconds must be >= 1")
         self._mode: Literal["fixed", "wall"] = mode
@@ -183,11 +191,10 @@ class MarketClock:
             if self._mode == "fixed":
                 return self._day
             elapsed = max(0.0, self._monotonic() - self._started_at)
-            return self._day + int(elapsed // self._day_seconds)
+            return min(MAX_MARKET_DAY, self._day + int(elapsed // self._day_seconds))
 
     def set_day(self, day: int) -> None:
-        if day < 0:
-            raise ValueError("day must be >= 0")
+        _validate_market_day(day)
         with self._lock:
             self._day = day
             self._started_at = self._monotonic()
