@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tests.storage.builders import make_record, make_reject, make_run
 
 from shop_scraper.clock import FixedClock
-from shop_scraper.db.models import Observation, Product, Reject
-from shop_scraper.schemas import RejectReason, StockState
+from shop_scraper.db.models import Observation, Product, Reject, Run
+from shop_scraper.schemas import RejectReason, RunStatus, RunTrigger, StockState
 from shop_scraper.storage.ingest import IngestStats, store_records
 
 
@@ -201,3 +202,242 @@ def test_store_records_out_of_order_earlier_day_preserves_latest_fields(
     assert p1.title == "Day 2 Title"
     assert p1.latest_price_minor == 2500
     assert p1.latest_stock == StockState.LOW_STOCK.value
+
+
+def _product_snapshot(product: Product) -> tuple[object, ...]:
+    return (
+        product.product_id,
+        product.title,
+        product.brand,
+        product.url,
+        product.currency,
+        product.first_seen_day,
+        product.last_seen_day,
+        product.active,
+        product.latest_price_minor,
+        product.latest_stock,
+    )
+
+
+def test_store_records_same_day_twice_is_idempotent_and_leaves_products_unchanged(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    run1 = make_run(session, clock=fixed_clock)
+    first_records = [
+        make_record(
+            "P0001",
+            title="Trailhead Merino Beanie",
+            brand="Northwind Gear",
+            price_minor=1999,
+            stock=StockState.IN_STOCK,
+        ),
+        make_record(
+            "P0002",
+            title="Alpine Fleece Gloves",
+            brand="Bluefern Supply",
+            price_minor=3450,
+            stock=StockState.LOW_STOCK,
+        ),
+    ]
+    stats1 = store_records(session, run1, day0, first_records, [], fixed_clock)
+    assert len(stats1.inserted_ids) == 2
+
+    before = {
+        p.product_id: _product_snapshot(p)
+        for p in session.scalars(select(Product).order_by(Product.product_id))
+    }
+
+    # Re-run same day with altered titles/prices/stocks and a new reject:
+    # first stored observation must win, products stay untouched, rejects still logged.
+    run2 = make_run(session, clock=fixed_clock)
+    mutated_records = [
+        make_record(
+            "P0001",
+            title="Mutated Title",
+            brand="Other Brand",
+            price_minor=9999,
+            stock=StockState.OUT_OF_STOCK,
+        ),
+        make_record(
+            "P0002",
+            title="Mutated Gloves",
+            brand="Other Brand",
+            price_minor=1111,
+            stock=StockState.OUT_OF_STOCK,
+        ),
+    ]
+    stats2 = store_records(
+        session,
+        run2,
+        day0,
+        mutated_records,
+        [make_reject(product_id="P0099", reason=RejectReason.INVALID_PRICE)],
+        fixed_clock,
+    )
+
+    assert stats2.inserted_ids == ()
+    assert stats2.seen_product_ids == frozenset({"P0001", "P0002"})
+    assert stats2.rejects_count == 1
+
+    after = {
+        p.product_id: _product_snapshot(p)
+        for p in session.scalars(select(Product).order_by(Product.product_id))
+    }
+    assert after == before
+
+    assert session.scalar(select(func.count(Observation.id))) == 2
+    obs1 = session.scalars(select(Observation).where(Observation.product_id == "P0001")).one()
+    assert obs1.price_minor == 1999
+    assert obs1.title == "Trailhead Merino Beanie"
+    assert obs1.run_id == run1.id
+
+    # Reject on run2 is persisted as part of the run log.
+    run2_rejects = list(session.scalars(select(Reject).where(Reject.run_id == run2.id)))
+    assert len(run2_rejects) == 1
+    assert run2_rejects[0].reason == RejectReason.INVALID_PRICE.value
+
+
+def test_store_records_partial_day_then_full_rerun_inserts_only_missing(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+
+    run_partial = make_run(session, clock=fixed_clock)
+    stats_partial = store_records(
+        session,
+        run_partial,
+        day0,
+        [
+            make_record("P0001", price_minor=1999),
+            make_record("P0002", price_minor=3450),
+        ],
+        [make_reject(product_id="P0003", reason=RejectReason.MISSING_PRICE)],
+        fixed_clock,
+    )
+    assert len(stats_partial.inserted_ids) == 2
+
+    run_full = make_run(session, clock=fixed_clock)
+    stats_full = store_records(
+        session,
+        run_full,
+        day0,
+        [
+            make_record("P0001", price_minor=7777),
+            make_record("P0002", price_minor=8888),
+            make_record("P0003", price_minor=4200, stock=StockState.LOW_STOCK),
+        ],
+        [],
+        fixed_clock,
+    )
+
+    assert len(stats_full.inserted_ids) == 1
+    assert stats_full.seen_product_ids == frozenset({"P0001", "P0002", "P0003"})
+    assert stats_full.rejects_count == 0
+
+    inserted_obs = session.get(Observation, stats_full.inserted_ids[0])
+    assert inserted_obs is not None
+    assert inserted_obs.product_id == "P0003"
+    assert inserted_obs.price_minor == 4200
+    assert inserted_obs.run_id == run_full.id
+
+    # Earlier products stayed unchanged; missing product was created.
+    p1 = session.get(Product, "P0001")
+    p3 = session.get(Product, "P0003")
+    assert p1 is not None and p1.latest_price_minor == 1999
+    assert p3 is not None and p3.latest_price_minor == 4200
+    assert p3.latest_stock == StockState.LOW_STOCK.value
+    assert session.scalar(select(func.count(Observation.id))) == 3
+
+    # A third run of the same full day inserts nothing.
+    run_again = make_run(session, clock=fixed_clock)
+    stats_again = store_records(
+        session,
+        run_again,
+        day0,
+        [
+            make_record("P0001", price_minor=1999),
+            make_record("P0002", price_minor=3450),
+            make_record("P0003", price_minor=4200, stock=StockState.LOW_STOCK),
+        ],
+        [],
+        fixed_clock,
+    )
+    assert stats_again.inserted_ids == ()
+    assert session.scalar(select(func.count(Observation.id))) == 3
+
+
+def test_store_records_preserves_inactive_flag_for_detect_changes(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day2 = date(2026, 1, 3)
+
+    run0 = make_run(session, clock=fixed_clock)
+    store_records(session, run0, day0, [make_record("P0001", price_minor=1000)], [], fixed_clock)
+    p1 = session.get(Product, "P0001")
+    assert p1 is not None
+    p1.active = False
+    session.flush()
+
+    run2 = make_run(session, clock=fixed_clock)
+    stats2 = store_records(
+        session,
+        run2,
+        day2,
+        [make_record("P0001", price_minor=1200)],
+        [],
+        fixed_clock,
+    )
+    assert len(stats2.inserted_ids) == 1
+    assert p1.active is False
+    assert p1.last_seen_day == day2
+    assert p1.latest_price_minor == 1200
+
+
+def test_store_records_large_batch_chunks_cleanly_and_is_idempotent(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    records = [make_record(f"P{i:04d}", price_minor=1000 + i) for i in range(1, 251)]
+
+    run1 = make_run(session, clock=fixed_clock)
+    stats1 = store_records(session, run1, day0, records, [], fixed_clock)
+    assert len(stats1.inserted_ids) == 250
+    assert len(stats1.seen_product_ids) == 250
+
+    run2 = make_run(session, clock=fixed_clock)
+    stats2 = store_records(session, run2, day0, records, [], fixed_clock)
+    assert stats2.inserted_ids == ()
+    assert session.scalar(select(func.count(Observation.id))) == 250
+
+
+def test_store_records_rejects_unpersisted_run_and_stats_repr_has_no_urls(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    detached_run = Run(
+        target_url="http://127.0.0.1:8611/",
+        trigger=RunTrigger.CLI.value,
+        status=RunStatus.RUNNING.value,
+        started_at=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+    )
+    with pytest.raises(ValueError, match="run must be persisted"):
+        store_records(session, detached_run, date(2026, 1, 1), [], [], fixed_clock)
+
+    run = make_run(session, clock=fixed_clock)
+    stats = store_records(
+        session,
+        run,
+        date(2026, 1, 1),
+        [make_record("P0001", url="http://127.0.0.1:8611/product/P0001")],
+        [],
+        fixed_clock,
+    )
+    rendered = f"{stats!r} {stats!s}"
+    assert "http://" not in rendered
+    assert "127.0.0.1" not in rendered
