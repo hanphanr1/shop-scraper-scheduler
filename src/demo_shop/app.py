@@ -16,6 +16,7 @@ from typing import Any, Final
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from demo_shop.faults import FaultPlan, missing_price_product_id
 from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
 from shop_scraper.config import ShopConfig
 from shop_scraper.schemas import PRODUCT_ID_PATTERN
@@ -34,6 +35,7 @@ class _Cursor:
     day: int
     offset: int
     order_seed: int
+    missing_price: bool = False
 
 
 def _bad_request() -> JSONResponse:
@@ -44,8 +46,15 @@ def _not_found() -> JSONResponse:
     return JSONResponse(status_code=404, content={"error": "not_found"})
 
 
+def _fault_response(status_code: int) -> JSONResponse:
+    code = "service_unavailable" if status_code == 503 else "internal_error"
+    return JSONResponse(status_code=status_code, content={"error": code})
+
+
 def _encode_cursor(cursor: _Cursor) -> str:
     payload: dict[str, int] = {"d": cursor.day, "o": cursor.offset, "s": cursor.order_seed}
+    if cursor.missing_price:
+        payload["m"] = 1
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -61,7 +70,8 @@ def _decode_cursor(token: str) -> _Cursor | None:
         return None
     if not isinstance(parsed, dict):
         return None
-    if set(parsed.keys()) != {"d", "o", "s"}:
+    keys = set(parsed.keys())
+    if keys not in ({"d", "o", "s"}, {"d", "o", "s", "m"}):
         return None
 
     day = parsed["d"]
@@ -71,7 +81,15 @@ def _decode_cursor(token: str) -> _Cursor | None:
         return None
     if day < 0 or day > MAX_MARKET_DAY or offset < 0 or order_seed < 0:
         return None
-    return _Cursor(day=day, offset=offset, order_seed=order_seed)
+
+    missing_price = False
+    if "m" in parsed:
+        raw_m = parsed["m"]
+        if type(raw_m) is not int or raw_m != 1:
+            return None
+        missing_price = True
+
+    return _Cursor(day=day, offset=offset, order_seed=order_seed, missing_price=missing_price)
 
 
 def _parse_limit(request: Request, default_limit: int) -> int | None:
@@ -142,6 +160,7 @@ def create_app(
     config: ShopConfig | None = None,
     *,
     monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> FastAPI:
     """Create the self-hosted demo shop FastAPI application."""
     cfg = config if config is not None else ShopConfig()
@@ -153,8 +172,10 @@ def create_app(
         day_seconds=cfg.day_seconds,
         monotonic=monotonic,
     )
+    faults = FaultPlan.from_config(cfg)
     app.state.config = cfg
     app.state.market = market
+    app.state.faults = faults
 
     @app.get("/api/products")
     def list_products(request: Request) -> JSONResponse:
@@ -166,31 +187,45 @@ def create_app(
         if not cursor_ok:
             return _bad_request()
 
+        faults.apply_latency(sleep)
+        error_status = faults.check_error()
+        if error_status is not None:
+            return _fault_response(error_status)
+
         if cursor is None:
             day = market.current_day()
             offset = 0
-            order_seed = 0
+            order_seed, missing_price = faults.begin_traversal()
         else:
             day = cursor.day
             offset = cursor.offset
             order_seed = cursor.order_seed
+            missing_price = cursor.missing_price
 
         products = snapshot(cfg.seed, cfg.catalogue_size, day)
         total = len(products)
         if cursor is not None and (offset >= total if total > 0 else offset > 0):
             return _bad_request()
 
+        omit_id = missing_price_product_id(cfg.seed, day, products) if missing_price else None
         ordered = _order_products(products, seed=cfg.seed, day=day, order_seed=order_seed)
         page_items = ordered[offset : offset + limit]
         next_offset = offset + len(page_items)
         next_cursor = (
-            _encode_cursor(_Cursor(day=day, offset=next_offset, order_seed=order_seed))
+            _encode_cursor(
+                _Cursor(
+                    day=day,
+                    offset=next_offset,
+                    order_seed=order_seed,
+                    missing_price=missing_price,
+                )
+            )
             if next_offset < total
             else None
         )
 
         body: dict[str, Any] = {
-            "items": [item.to_api_dict() for item in page_items],
+            "items": [item.to_api_dict(omit_price=(item.id == omit_id)) for item in page_items],
             "next_cursor": next_cursor,
             "market_day": day,
             "market_date": market_date(day).isoformat(),
@@ -205,6 +240,11 @@ def create_app(
         day = _parse_day_param(request, market.current_day())
         if day is None:
             return _bad_request()
+
+        faults.apply_latency(sleep)
+        error_status = faults.check_error()
+        if error_status is not None:
+            return _fault_response(error_status)
 
         products = snapshot(cfg.seed, cfg.catalogue_size, day)
         match = next((item for item in products if item.id == product_id), None)
