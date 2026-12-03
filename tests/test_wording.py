@@ -92,6 +92,8 @@ ALLOWED_URL_SUFFIXES: tuple[str, ...] = (
 
 def _is_allowed_host(host: str) -> bool:
     normalized = host.lower().rstrip(".")
+    if any(ch in normalized for ch in ("{", "}", "$", "<", ">")):
+        return True
     if normalized in ALLOWED_URL_HOSTS:
         return True
     return any(normalized.endswith(suffix) for suffix in ALLOWED_URL_SUFFIXES)
@@ -177,6 +179,7 @@ def test_tracked_files_comply_with_wording_policy() -> None:
         "Located at /home/alice/project",
         "Connect to 10.20.30.40:8080",
         "Fetch from https://unapproved-vendor.example/items",
+        "Fetch from https://unapproved-vendor.example/{item_id}",
     ],
 )
 def test_wording_self_test_catches_planted_samples(sample: str) -> None:
@@ -195,6 +198,7 @@ def test_wording_self_test_allows_clean_samples() -> None:
             "Compose internal target: http://demo-shop:8611/",
             "Test fixture host: https://shop.test/product/P0001",
             "Invalid target host: https://blocked.invalid/",
+            "Template URL: http://{display_host}:{actual_port}",
         ]
     )
     assert find_violations(clean, source="clean.txt") == []
