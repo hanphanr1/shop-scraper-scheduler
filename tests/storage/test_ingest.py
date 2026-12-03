@@ -11,7 +11,7 @@ from tests.storage.builders import make_record, make_reject, make_run
 
 from shop_scraper.clock import FixedClock
 from shop_scraper.db.models import Observation, Product, Reject, Run
-from shop_scraper.schemas import RejectReason, RunStatus, RunTrigger, StockState
+from shop_scraper.schemas import ProductRecord, RejectReason, RunStatus, RunTrigger, StockState
 from shop_scraper.storage.ingest import IngestStats, store_records
 
 
@@ -441,3 +441,132 @@ def test_store_records_rejects_unpersisted_run_and_stats_repr_has_no_urls(
     rendered = f"{stats!r} {stats!s}"
     assert "http://" not in rendered
     assert "127.0.0.1" not in rendered
+
+
+def _assert_marker_absent_from_db(session: Session, marker: str) -> None:
+    for product in session.scalars(select(Product)):
+        fields = (product.product_id, product.title, product.brand, product.url)
+        assert all(marker not in value for value in fields)
+    for obs in session.scalars(select(Observation)):
+        fields = (obs.product_id, obs.title, obs.brand, obs.url)
+        assert all(marker not in value for value in fields)
+    for rej in session.scalars(select(Reject)):
+        fields = (rej.product_id or "", rej.reason, rej.detail, rej.raw)
+        assert all(marker not in value for value in fields)
+
+
+def test_store_records_rejects_credential_and_unparsable_product_urls(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    marker = "synth_prod_url_secret_9911"
+    scheme = "http://"
+    run = make_run(session, clock=fixed_clock)
+
+    bad_userinfo = make_record(
+        "P0001",
+        url=f"{scheme}operator:{marker}@127.0.0.1:8611/product/P0001",
+    )
+    bad_unicode_slash = ProductRecord.model_construct(
+        product_id="P0002",
+        title="Unicode Slash Item",
+        brand="Northwind Gear",
+        price_minor=1500,
+        currency="EUR",
+        stock=StockState.IN_STOCK,
+        url=f"{scheme}operator:{marker}@127.0.0.1\uff0fpath",
+    )
+    bad_unparsable = ProductRecord.model_construct(
+        product_id="P0003",
+        title="Broken URL Item",
+        brand="Northwind Gear",
+        price_minor=1200,
+        currency="EUR",
+        stock=StockState.IN_STOCK,
+        url=f"{scheme}[invalid:{marker}:port/product/P0003",
+    )
+    bad_query_secret = make_record(
+        "P0004",
+        url=f"{scheme}127.0.0.1:8611/product/P0004?token={marker}",
+    )
+    valid_rec = make_record(
+        "P0005",
+        url="http://127.0.0.1:8611/product/P0005",
+    )
+
+    stats = store_records(
+        session,
+        run,
+        day0,
+        [bad_userinfo, bad_unicode_slash, bad_unparsable, bad_query_secret, valid_rec],
+        [],
+        fixed_clock,
+    )
+
+    assert len(stats.inserted_ids) == 1
+    assert stats.seen_product_ids == frozenset({"P0005"})
+    assert stats.rejects_count == 4
+
+    assert session.get(Product, "P0001") is None
+    assert session.get(Product, "P0002") is None
+    assert session.get(Product, "P0003") is None
+    assert session.get(Product, "P0004") is None
+    assert session.get(Product, "P0005") is not None
+
+    stored_rejects = list(session.scalars(select(Reject).order_by(Reject.id)))
+    assert len(stored_rejects) == 4
+    assert [r.product_id for r in stored_rejects] == ["P0001", "P0002", "P0003", "P0004"]
+    assert all(r.reason == RejectReason.INVALID_URL.value for r in stored_rejects)
+    _assert_marker_absent_from_db(session, marker)
+
+
+def test_store_records_sanitizes_reject_detail_raw_and_caps_length(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    marker = "synth_rej_secret_8822"
+    scheme = "http://"
+    run = make_run(session, clock=fixed_clock)
+
+    u_slash = "\uff0f"
+    long_url_prefix = f"{scheme}u:x@127.0.0.1/p?" + "&".join(f"k{i}=v" for i in range(180))
+    rejects = [
+        make_reject(
+            product_id=f"{scheme}user:{marker}@127.0.0.1/id",
+            reason=RejectReason.INVALID_URL,
+            detail=(
+                f"bad url {scheme}user:{marker}@127.0.0.1:8611/p?token={marker} "
+                f"and {scheme}user:{marker}@127.0.0.1{u_slash}path "
+                f"and Bearer {marker} and password={marker}"
+            ),
+            raw=(
+                '{"href":"'
+                + scheme
+                + "user:"
+                + marker
+                + r"\u0040"
+                + f'127.0.0.1:8611/bot123:{marker}/sendMessage?api_key={marker}&bare#{marker}",'
+                + '"product_id":"P0099"}'
+            ),
+        ),
+        make_reject(
+            product_id="P0100",
+            reason=RejectReason.MISSING_PRICE,
+            detail=long_url_prefix[:495],
+            raw=long_url_prefix[:1995],
+        ),
+    ]
+
+    stats = store_records(session, run, day0, [make_record("P0001")], rejects, fixed_clock)
+    assert stats.rejects_count == 2
+
+    stored_rejects = list(session.scalars(select(Reject).order_by(Reject.id)))
+    assert len(stored_rejects) == 2
+    assert "[REDACTED]" in stored_rejects[0].detail
+    assert "[REDACTED]" in stored_rejects[0].raw
+    assert len(stored_rejects[1].detail) <= 500
+    assert len(stored_rejects[1].raw) <= 2000
+    assert all(len(r.product_id or "") <= 256 for r in stored_rejects)
+    _assert_marker_absent_from_db(session, marker)
