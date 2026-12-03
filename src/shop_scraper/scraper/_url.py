@@ -14,7 +14,9 @@ from shop_scraper.schemas import MAX_URL_LENGTH
 Origin = tuple[str, str, int]
 
 _URL_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+", re.IGNORECASE)
-_USERINFO_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@]+@")
+_USERINFO_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"""([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@"'<>\\]+@"""
+)
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
 
 
