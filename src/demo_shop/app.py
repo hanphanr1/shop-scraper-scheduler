@@ -152,19 +152,31 @@ def _decode_cursor(token: str) -> _Cursor | None:
     return _Cursor(day=day, offset=offset, order_seed=order_seed, missing_price=missing_price)
 
 
+_MAX_UINT_PARAM_DIGITS: Final[int] = 10
+
+
+def _parse_bounded_uint(
+    raw: str,
+    *,
+    min_value: int,
+    max_value: int,
+    max_digits: int = _MAX_UINT_PARAM_DIGITS,
+) -> int | None:
+    if not raw or len(raw) > max_digits or _ASCII_UINT_RE.match(raw) is None:
+        return None
+    parsed = int(raw)
+    if parsed < min_value or parsed > max_value:
+        return None
+    return parsed
+
+
 def _parse_limit(request: Request, default_limit: int) -> int | None:
     values = request.query_params.getlist("limit")
     if not values:
         return default_limit
     if len(values) > 1:
         return None
-    raw = values[0]
-    if _ASCII_UINT_RE.match(raw) is None:
-        return None
-    parsed = int(raw)
-    if parsed < 1 or parsed > MAX_PAGE_LIMIT:
-        return None
-    return parsed
+    return _parse_bounded_uint(values[0], min_value=1, max_value=MAX_PAGE_LIMIT)
 
 
 def _parse_cursor_param(request: Request) -> tuple[bool, _Cursor | None]:
@@ -192,12 +204,7 @@ def _parse_day_param(request: Request, default_day: int) -> int | None:
     raw = values[0]
     if raw == "":
         return default_day
-    if _ASCII_UINT_RE.match(raw) is None:
-        return None
-    parsed = int(raw)
-    if parsed < 0 or parsed > MAX_MARKET_DAY:
-        return None
-    return parsed
+    return _parse_bounded_uint(raw, min_value=0, max_value=MAX_MARKET_DAY)
 
 
 def _order_products(

@@ -174,3 +174,18 @@ def test_api_product_detail_returns_product_and_handles_missing_and_day() -> Non
         bad_resp = client.get(f"/api/products/{listed_id}?day={bad_day}")
         assert bad_resp.status_code == 400
         assert bad_resp.json() == {"error": "bad_request"}
+
+
+@pytest.mark.parametrize("oversized", ["9" * 5000, "0" * 5000 + "1"])
+def test_api_rejects_oversized_numeric_params_with_400(oversized: str) -> None:
+    cfg = ShopConfig(seed=20260101, catalogue_size=60, day=0)
+    client = TestClient(create_app(cfg))
+    listed_id = snapshot(cfg.seed, cfg.catalogue_size, 0)[0].id
+
+    limit_resp = client.get("/api/products", params={"limit": oversized})
+    assert limit_resp.status_code == 400
+    assert limit_resp.json() == {"error": "bad_request"}
+
+    day_resp = client.get(f"/api/products/{listed_id}", params={"day": oversized})
+    assert day_resp.status_code == 400
+    assert day_resp.json() == {"error": "bad_request"}
