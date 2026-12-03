@@ -83,6 +83,14 @@ def _is_valid_token(candidate: str, expected_bytes: bytes) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), expected_bytes)
 
 
+def _is_valid_utf8_str(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _parse_send_message_payload(raw_body: bytes) -> tuple[str | int, str] | JSONResponse:
     try:
         decoded = raw_body.decode("utf-8")
@@ -96,12 +104,17 @@ def _parse_send_message_payload(raw_body: bytes) -> tuple[str | int, str] | JSON
     chat_id = payload.get("chat_id")
     if isinstance(chat_id, bool) or not isinstance(chat_id, (str, int)):
         return _bad_request_response("Bad Request: chat_id is required")
-    if isinstance(chat_id, str) and not chat_id.strip():
-        return _bad_request_response("Bad Request: chat_id must not be empty")
+    if isinstance(chat_id, str):
+        if not chat_id.strip():
+            return _bad_request_response("Bad Request: chat_id must not be empty")
+        if not _is_valid_utf8_str(chat_id):
+            return _bad_request_response("Bad Request: chat_id must be valid UTF-8")
 
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         return _bad_request_response("Bad Request: message text is empty")
+    if not _is_valid_utf8_str(text):
+        return _bad_request_response("Bad Request: message text must be valid UTF-8")
     if len(text) > MAX_TEXT_LENGTH:
         return _bad_request_response(
             f"Bad Request: message text exceeds {MAX_TEXT_LENGTH} characters"
@@ -186,7 +199,6 @@ def create_app(
 
         with lock:
             message_id = next_message_id
-            next_message_id += 1
             timestamp = int(effective_clock.now().timestamp())
             record: dict[str, Any] = {
                 "message_id": message_id,
@@ -194,16 +206,18 @@ def create_app(
                 "text": text,
                 "date": timestamp,
             }
+            response = JSONResponse(
+                status_code=200,
+                content={
+                    "ok": True,
+                    "result": copy.deepcopy(record),
+                },
+            )
+            next_message_id += 1
             messages: list[dict[str, Any]] = request.app.state.messages
             messages.append(record)
 
-        return JSONResponse(
-            status_code=200,
-            content={
-                "ok": True,
-                "result": copy.deepcopy(record),
-            },
-        )
+        return response
 
     @app.get("/bot{bot_token}/getMe")
     def get_me(bot_token: str) -> JSONResponse:
