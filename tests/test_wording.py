@@ -25,10 +25,6 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forbidden-term:rotating-proxies", re.compile(r"rotating\s+prox(?:y|ies)", re.IGNORECASE)),
     ("forbidden-term:undetected", re.compile(r"\bundetected\b", re.IGNORECASE)),
     ("forbidden-trailer:co-authored-by", re.compile(r"co-authored-by", re.IGNORECASE)),
-    ("forbidden-path:home", re.compile(r"(?<![A-Za-z0-9_])/home/")),
-)
-
-COMMIT_EXTRA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forbidden-trailer:generated-with", re.compile(r"generated\s+with", re.IGNORECASE)),
     (
         "forbidden-author-mention",
@@ -37,6 +33,7 @@ COMMIT_EXTRA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    ("forbidden-path:home", re.compile(r"(?<![A-Za-z0-9_])/home/")),
 )
 
 IPV4_RE = re.compile(
@@ -106,10 +103,10 @@ def find_violations(
     commit_mode: bool = False,
 ) -> list[str]:
     """Return a list of policy violations found in text."""
+    _ = commit_mode
     violations: list[str] = []
-    patterns = FORBIDDEN_PATTERNS + (COMMIT_EXTRA_PATTERNS if commit_mode else ())
     for line_no, line in enumerate(text.splitlines(), start=1):
-        for label, pattern in patterns:
+        for label, pattern in FORBIDDEN_PATTERNS:
             match = pattern.search(line)
             if match is not None:
                 violations.append(f"{source}:{line_no}: {label} ({match.group(0)!r})")
@@ -176,6 +173,8 @@ def test_tracked_files_comply_with_wording_policy() -> None:
         "With rotating proxies",
         "Runs undetected headless",
         "Co-Authored-By: Someone <a@example.com>",
+        "Generated with an automated assistant",
+        "Reviewed by Claude and Codex",
         "Located at /home/alice/project",
         "Connect to 10.20.30.40:8080",
         "Fetch from https://unapproved-vendor.example/items",
