@@ -1,0 +1,542 @@
+[
+  {
+    "id": "P0001",
+    "title": "Trailhead Copper Beanie",
+    "brand": "Northwind Gear",
+    "base_price_minor": 1895,
+    "currency": "EUR",
+    "base_stock_qty": 7,
+    "url": "/product/P0001"
+  },
+  {
+    "id": "P0002",
+    "title": "Hearth Ceramic Lantern",
+    "brand": "Cinderpeak Goods",
+    "base_price_minor": 4799,
+    "currency": "EUR",
+    "base_stock_qty": 3,
+    "url": "/product/P0002"
+  },
+  {
+    "id": "P0003",
+    "title": "Prairie Cork Compass",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 9199,
+    "currency": "EUR",
+    "base_stock_qty": 6,
+    "url": "/product/P0003"
+  },
+  {
+    "id": "P0004",
+    "title": "Meadow Canvas Bottle",
+    "brand": "Silvercreek Studio",
+    "base_price_minor": 9490,
+    "currency": "EUR",
+    "base_stock_qty": 27,
+    "url": "/product/P0004"
+  },
+  {
+    "id": "P0005",
+    "title": "Prairie Birch Apron",
+    "brand": "Silvercreek Studio",
+    "base_price_minor": 7000,
+    "currency": "EUR",
+    "base_stock_qty": 31,
+    "url": "/product/P0005"
+  },
+  {
+    "id": "P0006",
+    "title": "Driftwood Merino Apron",
+    "brand": "Silvercreek Studio",
+    "base_price_minor": 6490,
+    "currency": "EUR",
+    "base_stock_qty": 16,
+    "url": "/product/P0006"
+  },
+  {
+    "id": "P0007",
+    "title": "Prairie Linen Lantern",
+    "brand": "Northwind Gear",
+    "base_price_minor": 9749,
+    "currency": "EUR",
+    "base_stock_qty": 11,
+    "url": "/product/P0007"
+  },
+  {
+    "id": "P0008",
+    "title": "Timber Felt Blanket",
+    "brand": "Alderbrook Craft",
+    "base_price_minor": 14299,
+    "currency": "EUR",
+    "base_stock_qty": 40,
+    "url": "/product/P0008"
+  },
+  {
+    "id": "P0009",
+    "title": "Brookside Ceramic Tote",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 7700,
+    "currency": "EUR",
+    "base_stock_qty": 8,
+    "url": "/product/P0009"
+  },
+  {
+    "id": "P0010",
+    "title": "Hearth Birch Tripod",
+    "brand": "Cinderpeak Goods",
+    "base_price_minor": 47690,
+    "currency": "EUR",
+    "base_stock_qty": 4,
+    "url": "/product/P0010"
+  },
+  {
+    "id": "P0011",
+    "title": "Field Cotton Hammock",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 2590,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0011"
+  },
+  {
+    "id": "P0012",
+    "title": "Highland Linen Tote",
+    "brand": "Alderbrook Craft",
+    "base_price_minor": 45695,
+    "currency": "EUR",
+    "base_stock_qty": 2,
+    "url": "/product/P0012"
+  },
+  {
+    "id": "P0013",
+    "title": "Brookside Cedar Apron",
+    "brand": "Silvercreek Studio",
+    "base_price_minor": 2195,
+    "currency": "EUR",
+    "base_stock_qty": 20,
+    "url": "/product/P0013"
+  },
+  {
+    "id": "P0014",
+    "title": "Alpine Cork Kettle",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 5595,
+    "currency": "EUR",
+    "base_stock_qty": 31,
+    "url": "/product/P0014"
+  },
+  {
+    "id": "P0015",
+    "title": "Timber Birch Lantern",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 29499,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0015"
+  },
+  {
+    "id": "P0016",
+    "title": "Ridge Fleece Beanie",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 131690,
+    "currency": "EUR",
+    "base_stock_qty": 30,
+    "url": "/product/P0016"
+  },
+  {
+    "id": "P0017",
+    "title": "Field Linen Lantern",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 4649,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0017"
+  },
+  {
+    "id": "P0018",
+    "title": "Harbor Cork Tumbler",
+    "brand": "Mistvale Outfitters",
+    "base_price_minor": 5790,
+    "currency": "EUR",
+    "base_stock_qty": 6,
+    "url": "/product/P0018"
+  },
+  {
+    "id": "P0019",
+    "title": "Alpine Cedar Bottle",
+    "brand": "Frostbrook Field",
+    "base_price_minor": 9700,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0019"
+  },
+  {
+    "id": "P0020",
+    "title": "Solace Felt Lantern",
+    "brand": "Northwind Gear",
+    "base_price_minor": 7949,
+    "currency": "EUR",
+    "base_stock_qty": 27,
+    "url": "/product/P0020"
+  },
+  {
+    "id": "P0021",
+    "title": "Field Bamboo Thermos",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 6690,
+    "currency": "EUR",
+    "base_stock_qty": 5,
+    "url": "/product/P0021"
+  },
+  {
+    "id": "P0022",
+    "title": "Overland Merino Backpack",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 49695,
+    "currency": "EUR",
+    "base_stock_qty": 28,
+    "url": "/product/P0022"
+  },
+  {
+    "id": "P0023",
+    "title": "Alpine Ceramic Apron",
+    "brand": "Frostbrook Field",
+    "base_price_minor": 6000,
+    "currency": "EUR",
+    "base_stock_qty": 20,
+    "url": "/product/P0023"
+  },
+  {
+    "id": "P0024",
+    "title": "Prairie Merino Hammock",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 20300,
+    "currency": "EUR",
+    "base_stock_qty": 11,
+    "url": "/product/P0024"
+  },
+  {
+    "id": "P0025",
+    "title": "Overland Merino Tripod",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 5799,
+    "currency": "EUR",
+    "base_stock_qty": 1,
+    "url": "/product/P0025"
+  },
+  {
+    "id": "P0026",
+    "title": "Campfire Copper Flask",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 2790,
+    "currency": "EUR",
+    "base_stock_qty": 40,
+    "url": "/product/P0026"
+  },
+  {
+    "id": "P0027",
+    "title": "Campfire Merino Jacket",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 9499,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0027"
+  },
+  {
+    "id": "P0028",
+    "title": "Highland Merino Compass",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 11295,
+    "currency": "EUR",
+    "base_stock_qty": 33,
+    "url": "/product/P0028"
+  },
+  {
+    "id": "P0029",
+    "title": "Field Stoneware Lantern",
+    "brand": "Alderbrook Craft",
+    "base_price_minor": 41549,
+    "currency": "EUR",
+    "base_stock_qty": 37,
+    "url": "/product/P0029"
+  },
+  {
+    "id": "P0030",
+    "title": "Coastal Canvas Beanie",
+    "brand": "Pinehollow Makers",
+    "base_price_minor": 5949,
+    "currency": "EUR",
+    "base_stock_qty": 2,
+    "url": "/product/P0030"
+  },
+  {
+    "id": "P0031",
+    "title": "Brookside Cotton Gloves",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 8249,
+    "currency": "EUR",
+    "base_stock_qty": 12,
+    "url": "/product/P0031"
+  },
+  {
+    "id": "P0032",
+    "title": "Canyon Ceramic Compass",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 9895,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0032"
+  },
+  {
+    "id": "P0033",
+    "title": "Canyon Cedar Thermos",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 26599,
+    "currency": "EUR",
+    "base_stock_qty": 27,
+    "url": "/product/P0033"
+  },
+  {
+    "id": "P0034",
+    "title": "Overland Ceramic Kettle",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 47095,
+    "currency": "EUR",
+    "base_stock_qty": 8,
+    "url": "/product/P0034"
+  },
+  {
+    "id": "P0035",
+    "title": "Campfire Fleece Blanket",
+    "brand": "Silvercreek Studio",
+    "base_price_minor": 187299,
+    "currency": "EUR",
+    "base_stock_qty": 8,
+    "url": "/product/P0035"
+  },
+  {
+    "id": "P0036",
+    "title": "Prairie Stoneware Tote",
+    "brand": "Frostbrook Field",
+    "base_price_minor": 24795,
+    "currency": "EUR",
+    "base_stock_qty": 21,
+    "url": "/product/P0036"
+  },
+  {
+    "id": "P0037",
+    "title": "Solace Ceramic Tumbler",
+    "brand": "Northwind Gear",
+    "base_price_minor": 3400,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0037"
+  },
+  {
+    "id": "P0038",
+    "title": "Valley Stoneware Backpack",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 8100,
+    "currency": "EUR",
+    "base_stock_qty": 34,
+    "url": "/product/P0038"
+  },
+  {
+    "id": "P0039",
+    "title": "Meadow Steel Pouch",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 2800,
+    "currency": "EUR",
+    "base_stock_qty": 38,
+    "url": "/product/P0039"
+  },
+  {
+    "id": "P0040",
+    "title": "Solace Felt Hatchet",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 166700,
+    "currency": "EUR",
+    "base_stock_qty": 2,
+    "url": "/product/P0040"
+  },
+  {
+    "id": "P0041",
+    "title": "Meadow Linen Flask",
+    "brand": "Cinderpeak Goods",
+    "base_price_minor": 7495,
+    "currency": "EUR",
+    "base_stock_qty": 12,
+    "url": "/product/P0041"
+  },
+  {
+    "id": "P0042",
+    "title": "Field Wool Mug",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 133300,
+    "currency": "EUR",
+    "base_stock_qty": 6,
+    "url": "/product/P0042"
+  },
+  {
+    "id": "P0043",
+    "title": "Canyon Birch Flask",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 161100,
+    "currency": "EUR",
+    "base_stock_qty": 18,
+    "url": "/product/P0043"
+  },
+  {
+    "id": "P0044",
+    "title": "Campfire Ceramic Tripod",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 6695,
+    "currency": "EUR",
+    "base_stock_qty": 8,
+    "url": "/product/P0044"
+  },
+  {
+    "id": "P0045",
+    "title": "Campfire Canvas Hammock",
+    "brand": "Cinderpeak Goods",
+    "base_price_minor": 6799,
+    "currency": "EUR",
+    "base_stock_qty": 25,
+    "url": "/product/P0045"
+  },
+  {
+    "id": "P0046",
+    "title": "Solace Birch Bowl",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 13400,
+    "currency": "EUR",
+    "base_stock_qty": 7,
+    "url": "/product/P0046"
+  },
+  {
+    "id": "P0047",
+    "title": "Coastal Cedar Hatchet",
+    "brand": "Alderbrook Craft",
+    "base_price_minor": 20995,
+    "currency": "EUR",
+    "base_stock_qty": 16,
+    "url": "/product/P0047"
+  },
+  {
+    "id": "P0048",
+    "title": "Highland Steel Tote",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 3700,
+    "currency": "EUR",
+    "base_stock_qty": 3,
+    "url": "/product/P0048"
+  },
+  {
+    "id": "P0049",
+    "title": "Field Steel Flask",
+    "brand": "Mistvale Outfitters",
+    "base_price_minor": 36295,
+    "currency": "EUR",
+    "base_stock_qty": 28,
+    "url": "/product/P0049"
+  },
+  {
+    "id": "P0050",
+    "title": "Trailhead Fleece Hammock",
+    "brand": "Bluefern Supply",
+    "base_price_minor": 113949,
+    "currency": "EUR",
+    "base_stock_qty": 17,
+    "url": "/product/P0050"
+  },
+  {
+    "id": "P0051",
+    "title": "Trailhead Fleece Jacket",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 111590,
+    "currency": "EUR",
+    "base_stock_qty": 26,
+    "url": "/product/P0051"
+  },
+  {
+    "id": "P0052",
+    "title": "Campfire Bamboo Backpack",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 22499,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0052"
+  },
+  {
+    "id": "P0053",
+    "title": "Driftwood Cork Backpack",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 5999,
+    "currency": "EUR",
+    "base_stock_qty": 5,
+    "url": "/product/P0053"
+  },
+  {
+    "id": "P0054",
+    "title": "Brookside Cotton Hammock",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 157249,
+    "currency": "EUR",
+    "base_stock_qty": 9,
+    "url": "/product/P0054"
+  },
+  {
+    "id": "P0055",
+    "title": "Summit Bamboo Hammock",
+    "brand": "Stoneharbor Works",
+    "base_price_minor": 14899,
+    "currency": "EUR",
+    "base_stock_qty": 22,
+    "url": "/product/P0055"
+  },
+  {
+    "id": "P0056",
+    "title": "Meadow Cork Hammock",
+    "brand": "Bramblewood Supply",
+    "base_price_minor": 122599,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0056"
+  },
+  {
+    "id": "P0057",
+    "title": "Solace Cork Flask",
+    "brand": "Copperleaf Co.",
+    "base_price_minor": 39295,
+    "currency": "EUR",
+    "base_stock_qty": 20,
+    "url": "/product/P0057"
+  },
+  {
+    "id": "P0058",
+    "title": "Alpine Felt Flask",
+    "brand": "Northwind Gear",
+    "base_price_minor": 4595,
+    "currency": "EUR",
+    "base_stock_qty": 29,
+    "url": "/product/P0058"
+  },
+  {
+    "id": "P0059",
+    "title": "Solace Stoneware Beanie",
+    "brand": "Northwind Gear",
+    "base_price_minor": 6190,
+    "currency": "EUR",
+    "base_stock_qty": 0,
+    "url": "/product/P0059"
+  },
+  {
+    "id": "P0060",
+    "title": "Alpine Steel Flask",
+    "brand": "Sunridge Workshop",
+    "base_price_minor": 175495,
+    "currency": "EUR",
+    "base_stock_qty": 1,
+    "url": "/product/P0060"
+  }
+]
