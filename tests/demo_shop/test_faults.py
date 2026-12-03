@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
 from demo_shop.app import create_app
@@ -170,3 +174,26 @@ def test_fault_plan_reset_restores_defaults_and_counters() -> None:
     assert plan.reorder is False
     assert plan.check_error() is None
     assert plan.begin_traversal() == (0, False)
+
+
+def test_fault_plan_rejects_invalid_values() -> None:
+    plan = FaultPlan()
+    with pytest.raises(ValueError):
+        plan.latency_ms = -1
+    with pytest.raises(ValueError):
+        plan.error_burst = -1
+    with pytest.raises(ValueError):
+        plan.error_every = -1
+    with pytest.raises(ValueError):
+        plan.missing_price_loads = -2
+
+
+def test_out_of_range_cursor_returns_400_without_consuming_fault_burst() -> None:
+    app = create_app(ShopConfig(fault_error_burst=1), sleep=lambda _: None)
+    client = TestClient(app)
+    raw = json.dumps({"d": 0, "o": 999, "s": 0}, separators=(",", ":")).encode("utf-8")
+    bad_cursor = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    assert client.get("/api/products", params={"cursor": bad_cursor}).status_code == 400
+    assert client.get("/api/products").status_code == 503
+    assert client.get("/api/products").status_code == 200

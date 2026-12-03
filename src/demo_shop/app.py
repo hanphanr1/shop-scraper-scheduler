@@ -263,25 +263,29 @@ def create_app(
         if not cursor_ok:
             return _bad_request()
 
+        if cursor is not None:
+            day = cursor.day
+            offset = cursor.offset
+            products = snapshot(cfg.seed, cfg.catalogue_size, day)
+            total = len(products)
+            if offset >= total if total > 0 else offset > 0:
+                return _bad_request()
+        else:
+            day = market.current_day()
+            offset = 0
+            products = snapshot(cfg.seed, cfg.catalogue_size, day)
+            total = len(products)
+
         faults.apply_latency(sleep)
         error_status = faults.check_error()
         if error_status is not None:
             return _fault_response(error_status)
 
         if cursor is None:
-            day = market.current_day()
-            offset = 0
             order_seed, missing_price = faults.begin_traversal()
         else:
-            day = cursor.day
-            offset = cursor.offset
             order_seed = cursor.order_seed
             missing_price = cursor.missing_price
-
-        products = snapshot(cfg.seed, cfg.catalogue_size, day)
-        total = len(products)
-        if cursor is not None and (offset >= total if total > 0 else offset > 0):
-            return _bad_request()
 
         omit_id = missing_price_product_id(cfg.seed, day, products) if missing_price else None
         ordered = _order_products(products, seed=cfg.seed, day=day, order_seed=order_seed)
