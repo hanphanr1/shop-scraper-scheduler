@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from shop_scraper.clock import Clock
 from shop_scraper.db.engine import insert_ignore
 from shop_scraper.db.models import Change, Observation, Product, Run
-from shop_scraper.schemas import ChangeKind, StockState
+from shop_scraper.schemas import ChangeKind, RunStatus, StockState
 
 _BATCH_SIZE = 200
 _AVAILABLE_STOCK: frozenset[str] = frozenset(
@@ -198,7 +198,11 @@ def detect_changes(
     if current_day is None and observations:
         current_day = max(obs.obs_day for obs in observations)
 
-    if complete and current_day is not None:
+    allow_removals = complete and run.status not in {
+        RunStatus.PARTIAL.value,
+        RunStatus.FAILED.value,
+    }
+    if allow_removals and current_day is not None:
         observed_on_day = (
             select(Observation.id)
             .where(

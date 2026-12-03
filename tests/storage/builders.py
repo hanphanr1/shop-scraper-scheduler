@@ -167,24 +167,27 @@ def seed_day(
         clock=effective_clock,
     )
     stats = store_records(session, run, obs_day, records, rejects, effective_clock)
+    valid_count = len(stats.seen_product_ids)
+    if valid_count == 0:
+        final_status = RunStatus.FAILED
+    elif complete and stats.rejects_count == 0:
+        final_status = RunStatus.SUCCESS
+    else:
+        final_status = RunStatus.PARTIAL
+
     changes = detect_changes(
         session,
         run,
         stats.inserted_ids,
-        complete=complete,
+        complete=(final_status is RunStatus.SUCCESS),
         clock=effective_clock,
     )
     run.items_seen = len(records) + len(rejects)
-    run.items_valid = len(records)
+    run.items_valid = valid_count
     run.observations_inserted = len(stats.inserted_ids)
     run.rejects_count = stats.rejects_count
     run.changes_count = len(changes)
-    if complete and not rejects:
-        run.status = RunStatus.SUCCESS.value
-    elif records:
-        run.status = RunStatus.PARTIAL.value
-    else:
-        run.status = RunStatus.FAILED.value
+    run.status = final_status.value
     run.finished_at = effective_clock.now()
     session.flush()
     return run, stats, changes

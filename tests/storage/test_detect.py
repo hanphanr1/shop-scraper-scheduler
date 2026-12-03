@@ -7,11 +7,11 @@ from datetime import date
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from tests.storage.builders import make_record, make_run, seed_day
+from tests.storage.builders import make_record, make_reject, make_run, seed_day
 
 from shop_scraper.clock import FixedClock
 from shop_scraper.db.models import Change, Observation, Product
-from shop_scraper.schemas import ChangeKind, StockState
+from shop_scraper.schemas import ChangeKind, RejectReason, RunStatus, StockState
 from shop_scraper.storage.detect import compute_pct_change_bp, detect_changes
 from shop_scraper.storage.ingest import store_records
 
@@ -624,3 +624,64 @@ def test_detect_changes_complete_rerun_with_zero_new_inserts_still_removes_delis
     ]
     p2 = session.get(Product, "P0002")
     assert p2 is not None and p2.active is False
+
+
+def test_seed_day_failed_and_partial_runs_never_emit_removed_product(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+
+    seed_day(
+        session,
+        day0,
+        [make_record("P0001", price_minor=1000), make_record("P0002", price_minor=2000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+
+    # Failed run (only rejects, zero valid records) even with complete=True must NOT remove items.
+    failed_run, failed_stats, failed_changes = seed_day(
+        session,
+        day1,
+        [],
+        rejects=[make_reject(product_id="P0001", reason=RejectReason.MISSING_PRICE)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert failed_run.status == RunStatus.FAILED.value
+    assert failed_stats.inserted_ids == ()
+    assert failed_changes == []
+    p1 = session.get(Product, "P0001")
+    p2 = session.get(Product, "P0002")
+    assert p1 is not None and p1.active is True
+    assert p2 is not None and p2.active is True
+
+    # Partial run (valid record + a reject, even with complete=True) must NOT remove P0002.
+    partial_run, _, partial_changes = seed_day(
+        session,
+        day2,
+        [make_record("P0001", price_minor=1000)],
+        rejects=[make_reject(product_id="P0002", reason=RejectReason.MISSING_PRICE)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert partial_run.status == RunStatus.PARTIAL.value
+    assert partial_changes == []
+    assert p1.active is True
+    assert p2.active is True
+
+    # Empty failed run (zero records, zero rejects) even with complete=True must NOT remove items.
+    empty_run, _, empty_changes = seed_day(
+        session,
+        date(2026, 1, 4),
+        [],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert empty_run.status == RunStatus.FAILED.value
+    assert empty_changes == []
+    assert p1.active is True
+    assert p2.active is True
