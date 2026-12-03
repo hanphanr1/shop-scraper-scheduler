@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 
 import pytest
@@ -72,3 +73,42 @@ def test_configure_logging_is_idempotent() -> None:
         h for h in logging.getLogger().handlers if getattr(h, "_shop_scraper_managed", False)
     ]
     assert len(managed) == 1
+
+
+def test_configure_logging_redacts_exception_traceback_across_two_handlers() -> None:
+    root = logging.getLogger()
+    original_handlers = list(root.handlers)
+    preexisting_buf = io.StringIO()
+    preexisting_handler = logging.StreamHandler(preexisting_buf)
+    preexisting_handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+
+    second_buf = io.StringIO()
+    second_handler = logging.StreamHandler(second_buf)
+    # Intentionally leave second_handler with no explicit formatter (None)
+
+    root.handlers[:] = [preexisting_handler, second_handler]
+    try:
+        configure_logging("INFO")
+        configure_logging("INFO")  # verify idempotent wrapping
+
+        synthetic_token = "synth-trace-token-882244"
+        logger = logging.getLogger("shop_scraper.test_exc")
+        try:
+            raise RuntimeError(
+                f"POST http://127.0.0.1:8612/bot{synthetic_token}/sendMessage failed"
+            )
+        except RuntimeError:
+            logger.exception("alert delivery crashed")
+
+        out1 = preexisting_buf.getvalue()
+        out2 = second_buf.getvalue()
+        assert "alert delivery crashed" in out1
+        assert "alert delivery crashed" in out2
+        assert "RuntimeError" in out1
+        assert "RuntimeError" in out2
+        assert synthetic_token not in out1
+        assert synthetic_token not in out2
+        assert "/bot[REDACTED]/sendMessage" in out1
+        assert "/bot[REDACTED]/sendMessage" in out2
+    finally:
+        root.handlers[:] = original_handlers

@@ -76,9 +76,45 @@ class KeyValueFormatter(logging.Formatter):
         return line
 
 
+class RedactingFormatterWrapper(logging.Formatter):
+    """Wrap any logging.Formatter so its final formatted output is always redacted."""
+
+    def __init__(
+        self,
+        inner: logging.Formatter,
+        extra_secrets: Iterable[str] = (),
+    ) -> None:
+        super().__init__()
+        self.inner = inner
+        self._extra_secrets: tuple[str, ...] = tuple(s for s in extra_secrets if s)
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = self.inner.format(record)
+        if record.exc_text:
+            record.exc_text = redact(record.exc_text, self._extra_secrets)
+        return redact(formatted, self._extra_secrets)
+
+
 def _ensure_filter(handler: logging.Handler, redactor: RedactingFilter) -> None:
     handler.filters = [f for f in handler.filters if not isinstance(f, RedactingFilter)]
     handler.addFilter(redactor)
+
+
+def _ensure_redacting_formatter(
+    handler: logging.Handler,
+    extra_secrets: tuple[str, ...],
+) -> None:
+    current = handler.formatter
+    if isinstance(current, KeyValueFormatter):
+        handler.setFormatter(KeyValueFormatter(extra_secrets))
+        return
+    if isinstance(current, RedactingFormatterWrapper):
+        inner = current.inner
+    elif current is not None:
+        inner = current
+    else:
+        inner = logging.Formatter()
+    handler.setFormatter(RedactingFormatterWrapper(inner, extra_secrets))
 
 
 def configure_logging(
@@ -110,9 +146,10 @@ def configure_logging(
     managed_handler.setLevel(numeric_level)
     managed_handler.setFormatter(KeyValueFormatter(secrets))
 
-    # Attach redaction filter to every root handler (including test capture handlers).
+    # Attach redaction filter and wrap formatter on every root handler (including pre-existing).
     for handler in root.handlers:
         _ensure_filter(handler, redactor)
+        _ensure_redacting_formatter(handler, secrets)
 
     # Keep HTTP client request logs quiet so bot URLs are never logged at INFO.
     logging.getLogger("httpx").setLevel(logging.WARNING)
