@@ -12,11 +12,13 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 
 from demo_shop.faults import FaultPlan, missing_price_product_id
 from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
@@ -31,6 +33,7 @@ MAX_CURSOR_LENGTH: Final[int] = 256
 _ASCII_UINT_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
 _CURSOR_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]{1,256}\Z")
 _PRODUCT_ID_RE: Final[re.Pattern[str]] = re.compile(PRODUCT_ID_PATTERN)
+_STATIC_DIR: Final[Path] = Path(__file__).resolve().parent / "static"
 
 _ROBOTS_TXT: Final[str] = "User-agent: *\nAllow: /\nCrawl-delay: 1\n"
 
@@ -228,6 +231,7 @@ def create_app(
     app.state.config = cfg
     app.state.market = market
     app.state.faults = faults
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
