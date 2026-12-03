@@ -239,3 +239,91 @@ def test_database_url_excluded_from_repr(monkeypatch: pytest.MonkeyPatch) -> Non
     assert db_password not in repr(s)
     assert db_password not in str(s)
     assert "database_url" not in repr(s)
+
+
+@pytest.mark.parametrize(
+    ("env_key", "field_name", "bad_url", "secret"),
+    [
+        (
+            "SCRAPER_TARGET_URL",
+            "target_url",
+            "http://user:synth-target-pass@127.0.0.1:8611/",
+            "synth-target-pass",
+        ),
+        (
+            "SCRAPER_TARGET_URL",
+            "target_url",
+            "http://synth-target-user@127.0.0.1:8611/",
+            "synth-target-user",
+        ),
+        (
+            "SCRAPER_CHAT_BASE_URL",
+            "chat_base_url",
+            "http://user:synth-chat-pass@127.0.0.1:8612",
+            "synth-chat-pass",
+        ),
+        (
+            "SCRAPER_CHAT_BASE_URL",
+            "chat_base_url",
+            "http://:synth-only-pass@127.0.0.1:8612",
+            "synth-only-pass",
+        ),
+    ],
+)
+def test_urls_with_userinfo_are_rejected_without_echoing_url(
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    field_name: str,
+    bad_url: str,
+    secret: str,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    monkeypatch.setenv(env_key, bad_url)
+
+    with pytest.raises(ValidationError) as direct_exc:
+        Settings()
+    assert secret not in str(direct_exc.value)
+    assert bad_url not in str(direct_exc.value)
+
+    with pytest.raises(ConfigError) as load_exc:
+        load_settings()
+    err = load_exc.value
+    assert any(item["loc"] == (field_name,) for item in err.errors())
+    for rendered in (str(err), repr(err), repr(err.errors()), err.json()):
+        assert secret not in rendered
+        assert bad_url not in rendered
+
+
+def test_url_and_chat_credential_fields_excluded_from_repr_and_str(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    target_secret = "synth-target-query-secret-331"
+    chat_secret = "synth-chat-path-secret-442"
+    bot_token = "synth-bot-token-553"
+    chat_id = "synth-chat-id-664"
+
+    s = Settings(
+        target_url=f"http://127.0.0.1:8611/?key={target_secret}",
+        chat_base_url=f"http://127.0.0.1:8612/bot{chat_secret}",
+        chat_bot_token=SecretStr(bot_token),
+        chat_id=chat_id,
+    )
+    for rendered in (repr(s), str(s)):
+        assert target_secret not in rendered
+        assert chat_secret not in rendered
+        assert bot_token not in rendered
+        assert chat_id not in rendered
+        assert "target_url" not in rendered
+        assert "chat_base_url" not in rendered
+        assert "chat_bot_token" not in rendered
+        assert "chat_id" not in rendered
+
+    # Even when constructed without validation, repr() and str() must not leak userinfo passwords
+    constructed = Settings.model_construct(
+        target_url="http://user:synth-pw-target@127.0.0.1:8611/",
+        chat_base_url="http://user:synth-pw-chat@127.0.0.1:8612",
+    )
+    for rendered in (repr(constructed), str(constructed)):
+        assert "synth-pw-target" not in rendered
+        assert "synth-pw-chat" not in rendered

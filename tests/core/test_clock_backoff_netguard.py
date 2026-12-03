@@ -129,3 +129,7 @@ def test_require_allowed_host() -> None:
 
     with pytest.raises(ValueError):
         require_allowed_host("/relative/path", ("127.0.0.1",))
+
+    with pytest.raises(ValueError) as cred_exc:
+        require_allowed_host("http://user:synth-net-pass@127.0.0.1:8611/", ("127.0.0.1",))
+    assert "synth-net-pass" not in str(cred_exc.value)

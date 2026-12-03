@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, ValidationError, field_validator, model_v
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from shop_scraper.logging_setup import redact
-from shop_scraper.netguard import require_allowed_host
+from shop_scraper.netguard import require_allowed_host, require_no_url_userinfo
 from shop_scraper.schemas import ChangeKind
 
 ALERTABLE_NON_PRICE_KINDS: Final[frozenset[ChangeKind]] = frozenset(
@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
     # Scraper target & politeness
-    target_url: str = "http://127.0.0.1:8611/"
+    target_url: str = Field(default="http://127.0.0.1:8611/", repr=False)
     allowed_target_hosts: Annotated[tuple[str, ...], NoDecode] = ("127.0.0.1", "localhost")
     user_agent: str = "shop-scraper-scheduler/0.1 (+https://example.com/bot)"
     min_interval_seconds: float = Field(default=1.0, ge=0.0)
@@ -132,9 +132,9 @@ class Settings(BaseSettings):
     backoff_cap_seconds: float = Field(default=8.0, gt=0.0)
 
     # Alerts & mock chat
-    chat_base_url: str | None = None
-    chat_bot_token: SecretStr | None = None
-    chat_id: str | None = None
+    chat_base_url: str | None = Field(default=None, repr=False)
+    chat_bot_token: SecretStr | None = Field(default=None, repr=False)
+    chat_id: str | None = Field(default=None, repr=False)
     allowed_chat_hosts: Annotated[tuple[str, ...], NoDecode] = ("127.0.0.1", "localhost")
     alert_price_drop_pct: float | None = Field(default=10.0, gt=0.0)
     alert_price_rise_pct: float | None = Field(default=None, gt=0.0)
@@ -180,6 +180,13 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_blank_optional(cls, value: Any) -> Any:
         return _blank_to_none(value)
+
+    @field_validator("target_url", "chat_base_url", mode="after")
+    @classmethod
+    def _reject_embedded_url_credentials(cls, value: str | None) -> str | None:
+        if value is not None:
+            require_no_url_userinfo(value)
+        return value
 
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> Settings:
