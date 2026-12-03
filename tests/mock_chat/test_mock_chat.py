@@ -746,6 +746,44 @@ def test_send_message_rejects_configured_token_in_text_or_chat_id(
     assert secret_token not in repr(app.state.messages)
 
 
+@pytest.mark.parametrize("bad_chat_id", [987654321, -987654321, 109876543210])
+def test_send_message_rejects_configured_numeric_token_in_int_chat_id(
+    bad_chat_id: int,
+) -> None:
+    numeric_token = "987654321"
+    app = create_app(numeric_token)
+    client = TestClient(app)
+
+    bad = client.post(
+        f"/bot{numeric_token}/sendMessage",
+        json={"chat_id": bad_chat_id, "text": "hello"},
+    )
+    assert bad.status_code == 400
+    body = bad.json()
+    assert body == {
+        "ok": False,
+        "error_code": 400,
+        "description": "Bad Request: chat_id must not contain bot token",
+    }
+    assert numeric_token not in bad.text
+    assert numeric_token not in repr(dict(bad.headers))
+    assert app.state.messages == []
+
+    history = client.get(f"/bot{numeric_token}/messages")
+    assert history.status_code == 200
+    assert history.json() == {"ok": True, "result": []}
+    assert numeric_token not in history.text
+
+    ok = client.post(
+        f"/bot{numeric_token}/sendMessage",
+        json={"chat_id": -100111222, "text": "clean message"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["result"]["message_id"] == 1
+    assert numeric_token not in ok.text
+    assert numeric_token not in repr(app.state.messages)
+
+
 def test_run_server_uvicorn_log_config_redacts_exception_tracebacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

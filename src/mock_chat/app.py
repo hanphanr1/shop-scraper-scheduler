@@ -115,8 +115,8 @@ def _parse_send_message_payload(
             return _bad_request_response("Bad Request: chat_id must not be empty")
         if not _is_valid_utf8_str(chat_id):
             return _bad_request_response("Bad Request: chat_id must be valid UTF-8")
-        if expected_token in chat_id:
-            return _bad_request_response("Bad Request: chat_id must not contain bot token")
+    if expected_token in str(chat_id):
+        return _bad_request_response("Bad Request: chat_id must not contain bot token")
 
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
