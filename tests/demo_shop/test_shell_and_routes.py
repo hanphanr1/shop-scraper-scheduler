@@ -160,3 +160,25 @@ def test_http_responses_and_logs_never_echo_secrets_from_params_paths_or_headers
     app_records = [r for r in caplog.records if not r.name.startswith(("httpx", "httpcore"))]
     for rec in app_records:
         assert secret not in rec.getMessage()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/products/",
+        "/api/products/P0001/",
+        "/product/P0001/",
+        "/healthz/",
+        "/robots.txt/",
+    ],
+)
+def test_trailing_slash_does_not_redirect_or_echo_query_secret(path: str) -> None:
+    secret = "synth-redirect-secret-667788"
+    client = TestClient(create_app())
+    resp = client.get(path, params={"limit": secret}, follow_redirects=False)
+
+    assert resp.status_code == 404
+    assert "location" not in {k.lower() for k in resp.headers}
+    assert secret not in resp.text
+    for h_val in resp.headers.values():
+        assert secret not in h_val

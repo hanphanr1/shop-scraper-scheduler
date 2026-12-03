@@ -220,7 +220,13 @@ def create_app(
     """Create the self-hosted demo shop FastAPI application."""
     cfg = config if config is not None else load_shop_config()
     validate_bind_host(cfg.host, allow_container=allow_container)
-    app = FastAPI(title="Demo Shop", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="Demo Shop",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        redirect_slashes=False,
+    )
 
     @app.exception_handler(RequestValidationError)
     def handle_request_validation_error(
