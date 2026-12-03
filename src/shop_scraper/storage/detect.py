@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from datetime import date
 from typing import Any, TypeVar
 
 from sqlalchemy import select
@@ -39,6 +40,24 @@ def compute_pct_change_bp(old_price_minor: int, new_price_minor: int) -> int:
     return sign * quotient
 
 
+def _has_removal_in_range(
+    session: Session,
+    product_id: str,
+    *,
+    after_day: date | None = None,
+    up_to_day: date | None = None,
+) -> bool:
+    stmt = select(Change.id).where(
+        Change.product_id == product_id,
+        Change.kind == ChangeKind.REMOVED_PRODUCT.value,
+    )
+    if after_day is not None:
+        stmt = stmt.where(Change.obs_day > after_day)
+    if up_to_day is not None:
+        stmt = stmt.where(Change.obs_day <= up_to_day)
+    return session.scalars(stmt.limit(1)).first() is not None
+
+
 def detect_changes(
     session: Session,
     run: Run,
@@ -47,8 +66,11 @@ def detect_changes(
     complete: bool,
     clock: Clock,
 ) -> list[Change]:
-    """Detect changes for newly inserted observations and update product state."""
-    _ = complete
+    """Detect changes for newly inserted observations and update product state.
+
+    When ``complete`` is True, active products with ``last_seen_day < D`` that were
+    not observed on day ``D`` emit ``removed_product`` and are marked ``active = False``.
+    """
     session.flush()
     if run.id is None:
         raise ValueError("run must be persisted with an id before detecting changes")
@@ -85,7 +107,18 @@ def detect_changes(
             .limit(1)
         ).first()
 
-        if prev_obs is None:
+        removed_after = _has_removal_in_range(session, obs.product_id, after_day=obs.obs_day)
+        removed_between = prev_obs is not None and _has_removal_in_range(
+            session,
+            obs.product_id,
+            after_day=prev_obs.obs_day,
+            up_to_day=obs.obs_day,
+        )
+        is_relisted = prev_obs is not None and (
+            (not product.active and not removed_after) or removed_between
+        )
+
+        if prev_obs is None or is_relisted:
             candidate_rows.append(
                 {
                     "run_id": run.id,
@@ -156,7 +189,49 @@ def detect_changes(
             product.currency = obs.currency
             product.latest_price_minor = obs.price_minor
             product.latest_stock = obs.stock
-            product.active = True
+            if not removed_after:
+                product.active = True
+
+    session.flush()
+
+    current_day: date | None = run.obs_day
+    if current_day is None and observations:
+        current_day = max(obs.obs_day for obs in observations)
+
+    if complete and current_day is not None:
+        observed_on_day = (
+            select(Observation.id)
+            .where(
+                Observation.product_id == Product.product_id,
+                Observation.obs_day == current_day,
+            )
+            .exists()
+        )
+        stale_products = session.scalars(
+            select(Product)
+            .where(
+                Product.active.is_(True),
+                Product.last_seen_day < current_day,
+                ~observed_on_day,
+            )
+            .order_by(Product.product_id.asc())
+        ).all()
+        for stale in stale_products:
+            candidate_rows.append(
+                {
+                    "run_id": run.id,
+                    "product_id": stale.product_id,
+                    "obs_day": current_day,
+                    "kind": ChangeKind.REMOVED_PRODUCT.value,
+                    "old_price_minor": None,
+                    "new_price_minor": None,
+                    "pct_change_bp": None,
+                    "old_stock": None,
+                    "new_stock": None,
+                    "created_at": detected_at,
+                }
+            )
+            stale.active = False
 
     session.flush()
 

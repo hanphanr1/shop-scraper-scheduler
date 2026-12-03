@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tests.storage.builders import make_record, make_run, seed_day
 
 from shop_scraper.clock import FixedClock
-from shop_scraper.db.models import Product
+from shop_scraper.db.models import Change, Observation, Product
 from shop_scraper.schemas import ChangeKind, StockState
 from shop_scraper.storage.detect import compute_pct_change_bp, detect_changes
 from shop_scraper.storage.ingest import store_records
@@ -265,3 +266,323 @@ def test_detect_changes_currency_change_emits_no_price_change(
     assert changes[0].kind == ChangeKind.BACK_IN_STOCK.value
     p1 = session.get(Product, "P0001")
     assert p1 is not None and p1.currency == "USD" and p1.latest_price_minor == 2200
+
+
+def test_detect_changes_removed_product_only_when_complete(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+    day3 = date(2026, 1, 4)
+
+    seed_day(
+        session,
+        day0,
+        [make_record("P0001", price_minor=1000), make_record("P0002", price_minor=2000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+
+    # Partial run missing P0002 must NOT emit removed_product.
+    _, _, partial_changes = seed_day(
+        session,
+        day1,
+        [make_record("P0001", price_minor=1000)],
+        complete=False,
+        clock=fixed_clock,
+    )
+    assert partial_changes == []
+    p2 = session.get(Product, "P0002")
+    assert p2 is not None and p2.active is True
+
+    # Complete run missing P0002 emits removed_product and marks P0002 inactive.
+    _, _, complete_changes = seed_day(
+        session,
+        day2,
+        [make_record("P0001", price_minor=1000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert len(complete_changes) == 1
+    rem = complete_changes[0]
+    assert rem.product_id == "P0002"
+    assert rem.obs_day == day2
+    assert rem.kind == ChangeKind.REMOVED_PRODUCT.value
+    assert rem.old_price_minor is None
+    assert rem.new_price_minor is None
+    assert rem.pct_change_bp is None
+    assert rem.old_stock is None
+    assert rem.new_stock is None
+    assert p2.active is False
+
+    # Next complete day still without P0002 must NOT emit another removal.
+    _, _, day3_changes = seed_day(
+        session,
+        day3,
+        [make_record("P0001", price_minor=1000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert day3_changes == []
+
+
+def test_detect_changes_partial_then_complete_same_day_recovery_and_delist(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+
+    seed_day(
+        session,
+        day0,
+        [
+            make_record("P0001", price_minor=1000),
+            make_record("P0002", price_minor=2000),
+            make_record("P0003", price_minor=3000),
+        ],
+        complete=True,
+        clock=fixed_clock,
+    )
+
+    # Partial run on day1 sees only P0001 -> no removals yet.
+    _, _, partial_changes = seed_day(
+        session,
+        day1,
+        [make_record("P0001", price_minor=1100)],
+        complete=False,
+        clock=fixed_clock,
+    )
+    assert [(c.product_id, c.kind) for c in partial_changes] == [
+        ("P0001", ChangeKind.PRICE_UP.value)
+    ]
+
+    # Complete re-run on day1 recovers P0002 (price drop), while P0003 is genuinely delisted.
+    _, stats_full, full_changes = seed_day(
+        session,
+        day1,
+        [
+            make_record("P0001", price_minor=1100),
+            make_record("P0002", price_minor=1800),
+        ],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert len(stats_full.inserted_ids) == 1
+    assert {(c.product_id, c.kind) for c in full_changes} == {
+        ("P0002", ChangeKind.PRICE_DOWN.value),
+        ("P0003", ChangeKind.REMOVED_PRODUCT.value),
+    }
+
+    p2 = session.get(Product, "P0002")
+    p3 = session.get(Product, "P0003")
+    assert p2 is not None and p2.active is True and p2.last_seen_day == day1
+    assert p3 is not None and p3.active is False and p3.last_seen_day == day0
+
+
+def test_detect_changes_relisting_emits_new_product_and_reactivates(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+    day3 = date(2026, 1, 4)
+
+    seed_day(
+        session,
+        day0,
+        [make_record("P0001", price_minor=1000, stock=StockState.IN_STOCK)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    seed_day(
+        session,
+        day1,
+        [make_record("P0002", price_minor=2000, stock=StockState.IN_STOCK)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    p1 = session.get(Product, "P0001")
+    assert p1 is not None and p1.active is False
+
+    # Re-listed on day2 with different price & stock: emits ONLY new_product and reactivates.
+    _, _, relist_changes = seed_day(
+        session,
+        day2,
+        [
+            make_record("P0001", price_minor=1500, stock=StockState.OUT_OF_STOCK),
+            make_record("P0002", price_minor=2000, stock=StockState.IN_STOCK),
+        ],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert len(relist_changes) == 1
+    relist = relist_changes[0]
+    assert relist.product_id == "P0001"
+    assert relist.obs_day == day2
+    assert relist.kind == ChangeKind.NEW_PRODUCT.value
+    assert relist.old_price_minor is None
+    assert relist.new_price_minor == 1500
+    assert relist.old_stock is None
+    assert relist.new_stock == StockState.OUT_OF_STOCK.value
+    assert p1.active is True
+    assert p1.last_seen_day == day2
+    assert p1.latest_price_minor == 1500
+
+    # Day3 compares normally against day2's re-listed observation.
+    _, _, day3_changes = seed_day(
+        session,
+        day3,
+        [
+            make_record("P0001", price_minor=1200, stock=StockState.IN_STOCK),
+            make_record("P0002", price_minor=2000, stock=StockState.IN_STOCK),
+        ],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert {(c.product_id, c.kind) for c in day3_changes} == {
+        ("P0001", ChangeKind.PRICE_DOWN.value),
+        ("P0001", ChangeKind.BACK_IN_STOCK.value),
+    }
+
+
+def test_detect_changes_uniqueness_on_rerun_and_direct_reinvocation(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+
+    seed_day(session, day0, [make_record("P0001", price_minor=1000)], clock=fixed_clock)
+    seed_day(session, day1, [make_record("P0002", price_minor=2000)], clock=fixed_clock)
+
+    # Day2 re-lists P0001 and changes P0002 price.
+    run2 = make_run(session, clock=fixed_clock)
+    stats2 = store_records(
+        session,
+        run2,
+        day2,
+        [
+            make_record("P0001", price_minor=1400),
+            make_record("P0002", price_minor=2500),
+        ],
+        [],
+        fixed_clock,
+    )
+    first = detect_changes(session, run2, stats2.inserted_ids, complete=True, clock=fixed_clock)
+    assert {(c.product_id, c.kind) for c in first} == {
+        ("P0001", ChangeKind.NEW_PRODUCT.value),
+        ("P0002", ChangeKind.PRICE_UP.value),
+    }
+    total_changes_before = session.scalar(select(func.count(Change.id)))
+
+    # Direct second call with the same inserted_ids hits ON CONFLICT DO NOTHING -> empty list.
+    second = detect_changes(session, run2, stats2.inserted_ids, complete=True, clock=fixed_clock)
+    assert second == []
+    assert session.scalar(select(func.count(Change.id))) == total_changes_before
+
+    # Full re-run of day2 through store_records + detect_changes also emits nothing.
+    _, stats_rerun, rerun_changes = seed_day(
+        session,
+        day2,
+        [
+            make_record("P0001", price_minor=1400),
+            make_record("P0002", price_minor=2500),
+        ],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert stats_rerun.inserted_ids == ()
+    assert rerun_changes == []
+    assert session.scalar(select(func.count(Change.id))) == total_changes_before
+
+
+def test_detect_changes_out_of_order_older_day_does_not_rewrite_later_history(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+
+    seed_day(session, day0, [make_record("P0001", price_minor=1000)], clock=fixed_clock)
+    _, _, day2_changes = seed_day(
+        session, day2, [make_record("P0001", price_minor=1200)], clock=fixed_clock
+    )
+    assert len(day2_changes) == 1
+    day2_change_id = day2_changes[0].id
+    assert day2_changes[0].old_price_minor == 1000
+    assert day2_changes[0].new_price_minor == 1200
+    assert day2_changes[0].pct_change_bp == 2000
+
+    # Day1 arrives late (older than latest stored day2).
+    _, stats1, day1_changes = seed_day(
+        session, day1, [make_record("P0001", price_minor=1100)], complete=True, clock=fixed_clock
+    )
+    assert len(stats1.inserted_ids) == 1
+    assert len(day1_changes) == 1
+    assert day1_changes[0].obs_day == day1
+    assert day1_changes[0].kind == ChangeKind.PRICE_UP.value
+    assert day1_changes[0].old_price_minor == 1000
+    assert day1_changes[0].new_price_minor == 1100
+    assert day1_changes[0].pct_change_bp == 1000
+
+    # Day2's stored change was NOT re-evaluated or altered.
+    reloaded_day2 = session.get(Change, day2_change_id)
+    assert reloaded_day2 is not None
+    assert reloaded_day2.old_price_minor == 1000
+    assert reloaded_day2.new_price_minor == 1200
+    assert reloaded_day2.pct_change_bp == 2000
+
+    # Product's latest fields remain on day2, and all 3 observations exist.
+    p1 = session.get(Product, "P0001")
+    assert p1 is not None
+    assert p1.first_seen_day == day0
+    assert p1.last_seen_day == day2
+    assert p1.latest_price_minor == 1200
+    assert p1.active is True
+    assert session.scalar(select(func.count(Observation.id))) == 3
+
+
+def test_detect_changes_out_of_order_before_later_removal_stays_inactive(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+    day2 = date(2026, 1, 3)
+
+    seed_day(
+        session,
+        day0,
+        [make_record("P0001", price_minor=1000), make_record("P0002", price_minor=2000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    # Day2 removes P0001.
+    seed_day(
+        session,
+        day2,
+        [make_record("P0002", price_minor=2000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    p1 = session.get(Product, "P0001")
+    assert p1 is not None and p1.active is False
+
+    # Late arrival of Day1 with P0001 must NOT undo Day2's removal.
+    _, _, late_changes = seed_day(
+        session,
+        day1,
+        [make_record("P0001", price_minor=1050)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert [(c.product_id, c.kind) for c in late_changes] == [("P0001", ChangeKind.PRICE_UP.value)]
+    assert p1.active is False
+    p2 = session.get(Product, "P0002")
+    assert p2 is not None and p2.active is True
