@@ -10,10 +10,12 @@ from collections import deque
 from http import HTTPStatus
 from typing import Any, Final
 
+import uvicorn
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from shop_scraper.clock import Clock, SystemClock
+from shop_scraper.netguard import require_loopback_bind
 
 MAX_TEXT_LENGTH: Final[int] = 4096
 
@@ -212,3 +214,22 @@ def create_app(
         return JSONResponse(status_code=200, content={"status": "ok"})
 
     return app
+
+
+def run_server(
+    token: str,
+    host: str = "127.0.0.1",
+    port: int = 8612,
+    *,
+    allow_container: bool = False,
+) -> None:
+    """Serve the mock chat API on a guarded host with request-path access logging disabled."""
+    safe_host = require_loopback_bind(host, allow_container=allow_container)
+    app = create_app(token)
+    uvicorn.run(
+        app,
+        host=safe_host,
+        port=port,
+        access_log=False,
+        log_level="warning",
+    )

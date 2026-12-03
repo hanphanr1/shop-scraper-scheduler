@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mock_chat.app import create_app
+from mock_chat.app import create_app, run_server
 from shop_scraper.clock import FixedClock
+from shop_scraper.localserver import serve_in_thread
+from shop_scraper.logging_setup import configure_logging
 
 TEST_TOKEN = "demo-bot-token-001"
 
@@ -362,3 +366,121 @@ def test_healthz_returns_ok_without_token() -> None:
     resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
+
+
+def test_app_emits_no_path_or_token_logs_across_all_routes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "synth-chat-secret-998877"
+    wrong_token = "synth-wrong-secret-112233"
+    app = create_app(secret_token)
+    app.state.fail_plan.extend([503, 429])
+    client = TestClient(app)
+
+    with caplog.at_level(logging.DEBUG):
+        assert client.get("/healthz").status_code == 200
+        assert client.get(f"/bot{secret_token}/getMe").status_code == 200
+        assert client.get(f"/bot{wrong_token}/getMe").status_code == 401
+        assert client.get(f"/bot{secret_token}/messages").status_code == 200
+        assert client.get(f"/bot{wrong_token}/messages").status_code == 401
+        assert (
+            client.post(
+                f"/bot{secret_token}/sendMessage",
+                json={"chat_id": "room-1", "text": "fault 503"},
+            ).status_code
+            == 503
+        )
+        assert (
+            client.post(
+                f"/bot{secret_token}/sendMessage",
+                json={"chat_id": "room-1", "text": "fault 429"},
+            ).status_code
+            == 429
+        )
+        assert (
+            client.post(
+                f"/bot{secret_token}/sendMessage",
+                json={"chat_id": "room-1", "text": "ok message"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/bot{secret_token}/sendMessage",
+                content=b"{bad",
+                headers={"content-type": "application/json"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                f"/bot{wrong_token}/sendMessage",
+                json={"chat_id": "room-1", "text": "unauth"},
+            ).status_code
+            == 401
+        )
+        assert client.get(f"/bot{secret_token}/unknown").status_code == 404
+
+    app_records = [
+        record for record in caplog.records if not record.name.startswith(("httpx", "httpcore"))
+    ]
+    for record in app_records:
+        msg = record.getMessage()
+        assert secret_token not in msg
+        assert wrong_token not in msg
+        assert "/bot" not in msg
+
+
+def test_configured_logging_hides_token_over_loopback_server(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "123456:ABC-DEF_loopback-445566"
+    wrong_token = "654321:XYZ-wrong-778899"
+    configure_logging("INFO")
+
+    app = create_app(secret_token)
+    with (
+        caplog.at_level(logging.INFO),
+        serve_in_thread(app, host="127.0.0.1", port=0) as base_url,
+        httpx.Client(base_url=base_url, timeout=5.0) as client,
+    ):
+        assert client.get("/healthz").status_code == 200
+        assert client.get(f"/bot{secret_token}/getMe").status_code == 200
+        assert client.get(f"/bot{wrong_token}/getMe").status_code == 401
+        sent = client.post(
+            f"/bot{secret_token}/sendMessage",
+            json={"chat_id": "ops", "text": "loopback alert"},
+        )
+        assert sent.status_code == 200
+        listed = client.get(f"/bot{secret_token}/messages")
+        assert listed.status_code == 200
+        assert len(listed.json()["result"]) == 1
+
+    assert secret_token not in caplog.text
+    assert wrong_token not in caplog.text
+
+
+def test_run_server_enforces_loopback_bind_and_disables_access_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_uvicorn_run(app: Any, **kwargs: Any) -> None:
+        captured["app"] = app
+        captured["kwargs"] = kwargs
+
+    monkeypatch.setattr("mock_chat.app.uvicorn.run", fake_uvicorn_run)
+
+    with pytest.raises(ValueError, match="non-loopback"):
+        run_server(TEST_TOKEN, host="0.0.0.0", port=18612, allow_container=False)
+    assert captured == {}
+
+    run_server(TEST_TOKEN, host="127.0.0.1", port=18612)
+    assert captured["kwargs"]["host"] == "127.0.0.1"
+    assert captured["kwargs"]["port"] == 18612
+    assert captured["kwargs"]["access_log"] is False
+
+    captured.clear()
+    run_server(TEST_TOKEN, host="0.0.0.0", port=18612, allow_container=True)
+    assert captured["kwargs"]["host"] == "0.0.0.0"
+    assert captured["kwargs"]["access_log"] is False
