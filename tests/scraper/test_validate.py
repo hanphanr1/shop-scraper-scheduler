@@ -161,3 +161,81 @@ def test_validate_sanitizes_secret_in_rejected_item_href() -> None:
     assert rejects[0].reason is RejectReason.INVALID_URL
     assert marker not in rejects[0].detail
     assert marker not in rejects[0].raw
+
+
+def test_validate_credential_marker_never_appears_in_product_or_reject_fields() -> None:
+    marker = "synth-cred-marker-9988"
+    cases = [
+        _make_item(
+            product_id="P0101",
+            href="http://user:synth-cred-marker-9988@127.0.0.1:8611/product/P0101",
+        ),
+        _make_item(
+            product_id="P0102",
+            href="http://user:synth-cred-marker-9988@127.0.0.1" + "\uff0f" + "product/P0102",
+        ),
+        _make_item(
+            product_id="P0103",
+            price_text=None,
+            href="http://user:synth-cred-marker-9988@127.0.0.1:8611/p?token=synth-cred-marker-9988",
+        ),
+        _make_item(
+            product_id="P0104",
+            price_text=None,
+            href="/product/P0104?api_key=synth-cred-marker-9988#frag",
+        ),
+        _make_item(
+            product_id="http://user:synth-cred-marker-9988@127.0.0.1:8611/?k=synth-cred-marker-9988",
+        ),
+        _make_item(
+            product_id="P0105",
+            href="/product/P0105?token=synth-cred-marker-9988",
+        ),
+        _make_item(
+            product_id="P0106",
+            href="/botsynth-cred-marker-9988/product/P0106",
+        ),
+    ]
+
+    records, rejects = validate_items(cases, TARGET_URL)
+    assert [rec.product_id for rec in records] == ["P0105"]
+    assert records[0].url == "http://127.0.0.1:8611/product/P0105"
+    assert len(rejects) == 6
+
+    for rec in records:
+        for field_val in rec.model_dump().values():
+            assert marker not in str(field_val)
+        assert marker not in repr(rec)
+
+    for rej in rejects:
+        assert marker not in (rej.product_id or "")
+        assert marker not in rej.detail
+        assert marker not in rej.raw
+        assert marker not in repr(rej)
+
+    missing_id_rejects = [r for r in rejects if r.reason is RejectReason.MISSING_ID]
+    assert len(missing_id_rejects) == 1
+    assert missing_id_rejects[0].product_id is None
+
+
+def test_validate_reject_caps_unbounded_page_text_and_strips_whitespace() -> None:
+    huge_blob = "   " + ("<html><body>unbounded page text</body></html>\n" * 400) + "   "
+    item = _make_item(
+        product_id="P0201",
+        title=huge_blob,
+        brand=huge_blob,
+        price_text=huge_blob,
+        stock_text=huge_blob,
+        href="/product/P0201?" + ("q=" + "x" * 2000),
+    )
+
+    records, rejects = validate_items([item], TARGET_URL)
+    assert records == []
+    assert len(rejects) == 1
+    rej = rejects[0]
+    assert rej.reason is RejectReason.MISSING_TITLE
+    assert len(rej.detail) <= 200
+    assert len(rej.raw) <= 1000
+    assert "\n" not in rej.detail
+    assert "\n" not in rej.raw
+    assert "?q=" not in rej.raw

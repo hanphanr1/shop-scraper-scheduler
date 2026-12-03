@@ -272,6 +272,59 @@ def test_page_fetch_error_sanitizes_url_and_secrets_in_message() -> None:
     assert marker not in err.sanitized_message
     assert "k=" not in err.sanitized_message
 
+    rel_err = PageFetchError(
+        "nav_error",
+        "failed requesting /api/products?token=secret-fetch-marker-612",
+    )
+    assert marker not in rel_err.sanitized_message
+    assert "token=" not in rel_err.sanitized_message
+
+
+def test_scrape_catalogue_strips_credential_marker_from_all_outputs() -> None:
+    marker = "synth-scrape-marker-7744"
+    html = (
+        '<main id="catalogue" data-market-date="2026-01-01">'
+        '<article class="product-card" data-product-id="P0001">'
+        '<h2 class="product-title">'
+        '<a href="/product/P0001?token=synth-scrape-marker-7744">Trailhead Beanie</a>'
+        "</h2>"
+        '<p class="product-brand">Northwind Gear</p>'
+        '<p class="product-price">€19.99</p>'
+        '<p class="product-stock">In stock</p>'
+        "</article>"
+        '<article class="product-card" data-product-id="P0002">'
+        '<h2 class="product-title">'
+        '<a href="http://user:synth-scrape-marker-7744@127.0.0.1:8611/product/P0002">'
+        "Bad Link Item</a>"
+        "</h2>"
+        '<p class="product-brand">Northwind Gear</p>'
+        '<p class="product-price">€29.99</p>'
+        '<p class="product-stock">In stock</p>'
+        "</article>"
+        '<p id="end-of-list" data-total="2">Showing all 2 products</p>'
+        "</main>"
+    )
+    source = StubSource([RenderedPage(html=html, final_url=TARGET_URL)])
+    result = scrape_catalogue(
+        source,
+        _settings(max_attempts=1, min_interval_seconds=0.0),
+        robots=_robots_gate(),
+        sleep=lambda _s: None,
+        rng=random.Random(31),
+    )
+
+    assert len(result.records) == 1
+    assert len(result.rejects) == 1
+    assert result.rejects[0].reason is RejectReason.INVALID_URL
+    assert marker not in repr(result)
+    assert marker not in (result.error_message or "")
+    for rec in result.records:
+        assert marker not in repr(rec)
+    for rej in result.rejects:
+        assert marker not in (rej.product_id or "")
+        assert marker not in rej.detail
+        assert marker not in rej.raw
+
 
 def test_duplicate_conflict_preserved_across_retries_and_cleared_by_clean_pass() -> None:
     dup_html = _fixture("duplicates.html")

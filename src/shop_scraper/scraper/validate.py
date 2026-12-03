@@ -19,8 +19,10 @@ from shop_scraper.schemas import (
 )
 from shop_scraper.scraper._url import (
     extract_origin,
-    redact_raw_json,
     safe_resolve_same_origin,
+    sanitize_error_message,
+    sanitize_href_for_raw,
+    sanitize_text_for_raw,
 )
 from shop_scraper.scraper.money import PriceError, parse_price
 
@@ -30,7 +32,12 @@ _LOW_STOCK_RE: Final[re.Pattern[str]] = re.compile(
 )
 _MAX_TITLE_LEN: Final[int] = 200
 _MAX_BRAND_LEN: Final[int] = 100
-_MAX_REJECT_PRODUCT_ID_LEN: Final[int] = 256
+_MAX_RAW_ID_LEN: Final[int] = 64
+_MAX_RAW_PRICE_LEN: Final[int] = 64
+_MAX_RAW_STOCK_LEN: Final[int] = 64
+_MAX_RAW_HREF_LEN: Final[int] = 256
+_MAX_REJECT_DETAIL_LEN: Final[int] = 200
+_MAX_REJECT_RAW_LEN: Final[int] = 1000
 
 
 def _parse_stock(raw: str | None) -> StockState | None:
@@ -60,13 +67,24 @@ def _make_reject(
     detail: str,
     redact_href: bool = False,
 ) -> RejectRecord:
-    safe_item = item.model_copy(update={"href": "[REDACTED_URL]"}) if redact_href else item
-    safe_pid = product_id[:_MAX_REJECT_PRODUCT_ID_LEN] if product_id is not None else None
+    safe_href = (
+        "[REDACTED_URL]"
+        if redact_href
+        else sanitize_href_for_raw(item.href, max_length=_MAX_RAW_HREF_LEN)
+    )
+    safe_item = RawItem(
+        product_id=sanitize_text_for_raw(item.product_id, max_length=_MAX_RAW_ID_LEN),
+        title=sanitize_text_for_raw(item.title, max_length=_MAX_TITLE_LEN),
+        brand=sanitize_text_for_raw(item.brand, max_length=_MAX_BRAND_LEN),
+        price_text=sanitize_text_for_raw(item.price_text, max_length=_MAX_RAW_PRICE_LEN),
+        stock_text=sanitize_text_for_raw(item.stock_text, max_length=_MAX_RAW_STOCK_LEN),
+        href=safe_href,
+    )
     return RejectRecord(
-        product_id=safe_pid,
+        product_id=product_id,
         reason=reason,
-        detail=detail,
-        raw=redact_raw_json(safe_item.to_compact_json()),
+        detail=sanitize_error_message(detail, max_length=_MAX_REJECT_DETAIL_LEN),
+        raw=safe_item.to_compact_json(max_len=_MAX_REJECT_RAW_LEN),
     )
 
 
@@ -87,7 +105,7 @@ def validate_items(
             rejects.append(
                 _make_reject(
                     item,
-                    product_id=raw_pid if raw_pid else None,
+                    product_id=None,
                     reason=RejectReason.MISSING_ID,
                     detail="missing or invalid product_id",
                 )
@@ -132,13 +150,13 @@ def validate_items(
 
         try:
             price_minor, currency = parse_price(price_text)
-        except PriceError as exc:
+        except PriceError:
             rejects.append(
                 _make_reject(
                     item,
                     product_id=raw_pid,
                     reason=RejectReason.INVALID_PRICE,
-                    detail=str(exc),
+                    detail="invalid price format or range",
                 )
             )
             continue
@@ -161,7 +179,8 @@ def validate_items(
                     item,
                     product_id=raw_pid,
                     reason=RejectReason.INVALID_URL,
-                    detail="missing product URL",
+                    detail="invalid product URL",
+                    redact_href=True,
                 )
             )
             continue
@@ -172,13 +191,13 @@ def validate_items(
                 item.href,
                 max_length=MAX_URL_LENGTH,
             )
-        except ValueError as exc:
+        except ValueError:
             rejects.append(
                 _make_reject(
                     item,
                     product_id=raw_pid,
                     reason=RejectReason.INVALID_URL,
-                    detail=str(exc),
+                    detail="invalid product URL",
                     redact_href=True,
                 )
             )
