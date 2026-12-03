@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import io
 import ipaddress
+import logging
 import re
+import sys
+from typing import Any
 from urllib.robotparser import RobotFileParser
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
-from demo_shop.app import create_app, validate_bind_host
+from demo_shop.app import create_app, run_shop, validate_bind_host
 from demo_shop.market import snapshot
 from demo_shop.words import BRANDS
 from shop_scraper.config import ConfigError, ShopConfig
@@ -182,3 +187,48 @@ def test_trailing_slash_does_not_redirect_or_echo_query_secret(path: str) -> Non
     assert secret not in resp.text
     for h_val in resp.headers.values():
         assert secret not in h_val
+
+
+def test_run_shop_redacts_uvicorn_error_traceback_and_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "synth-uvicorn-tb-token-994411"
+    stderr_buf = io.StringIO()
+    logger_names = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
+    saved_state: dict[str, tuple[list[logging.Handler], int, bool]] = {}
+    for name in logger_names:
+        lg = logging.getLogger(name)
+        saved_state[name] = (list(lg.handlers), lg.level, lg.propagate)
+
+    called = False
+
+    def fake_server_run(self: uvicorn.Server, sockets: Any = None) -> None:
+        nonlocal called
+        _ = sockets
+        called = True
+        self.started = True
+        try:
+            raise RuntimeError(f"upstream failed at http://127.0.0.1:8612/bot{token}/sendMessage")
+        except RuntimeError:
+            logging.getLogger("uvicorn.error").exception(
+                "request error for http://127.0.0.1:8612/bot%s/getMe",
+                token,
+            )
+
+    monkeypatch.setattr(sys, "stderr", stderr_buf)
+    monkeypatch.setattr(uvicorn.Server, "run", fake_server_run)
+
+    try:
+        run_shop(ShopConfig())
+    finally:
+        for name, (handlers, level, propagate) in saved_state.items():
+            lg = logging.getLogger(name)
+            lg.handlers = handlers
+            lg.level = level
+            lg.propagate = propagate
+
+    assert called is True
+    output = stderr_buf.getvalue()
+    assert "RuntimeError" in output
+    assert "/bot[REDACTED]" in output
+    assert token not in output

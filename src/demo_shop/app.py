@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -24,6 +25,11 @@ from fastapi.staticfiles import StaticFiles
 from demo_shop.faults import FaultPlan, missing_price_product_id
 from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
 from shop_scraper.config import ShopConfig, load_shop_config
+from shop_scraper.logging_setup import (
+    KeyValueFormatter,
+    RedactingFilter,
+    RedactingFormatterWrapper,
+)
 from shop_scraper.netguard import require_loopback_bind
 from shop_scraper.schemas import PRODUCT_ID_PATTERN
 
@@ -354,6 +360,30 @@ def create_app(
     return app
 
 
+def _install_uvicorn_redaction() -> None:
+    """Apply final-output redaction to Uvicorn's effective error and server handlers."""
+    redactor = RedactingFilter()
+    seen: set[int] = set()
+    for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.asgi", ""):
+        logger: logging.Logger | None = logging.getLogger(logger_name)
+        while logger is not None:
+            for handler in logger.handlers:
+                handler_id = id(handler)
+                if handler_id in seen:
+                    continue
+                seen.add(handler_id)
+                handler.filters = [f for f in handler.filters if not isinstance(f, RedactingFilter)]
+                handler.addFilter(redactor)
+                current = handler.formatter
+                if isinstance(current, (KeyValueFormatter, RedactingFormatterWrapper)):
+                    continue
+                inner = current if current is not None else logging.Formatter()
+                handler.setFormatter(RedactingFormatterWrapper(inner))
+            if not logger.propagate:
+                break
+            logger = logger.parent
+
+
 def run_shop(
     config: ShopConfig | None = None,
     *,
@@ -363,4 +393,12 @@ def run_shop(
     cfg = config if config is not None else load_shop_config()
     safe_host = validate_bind_host(cfg.host, allow_container=allow_container)
     app = create_app(cfg, allow_container=allow_container)
-    uvicorn.run(app, host=safe_host, port=cfg.port, log_level="info", access_log=False)
+    server_config = uvicorn.Config(
+        app=app,
+        host=safe_host,
+        port=cfg.port,
+        log_level="info",
+        access_log=False,
+    )
+    _install_uvicorn_redaction()
+    uvicorn.Server(server_config).run()
