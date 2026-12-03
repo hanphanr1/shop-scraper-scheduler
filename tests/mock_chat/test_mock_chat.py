@@ -699,3 +699,46 @@ def test_send_message_rejects_lone_surrogates_without_corrupting_history_or_id(
     assert ok.status_code == 200
     assert ok.json()["result"]["message_id"] == 1
     assert len(app.state.messages) == 1
+
+
+@pytest.mark.parametrize(
+    "make_payload",
+    [
+        lambda tok: {"chat_id": "room-1", "text": tok},
+        lambda tok: {"chat_id": "room-1", "text": f"alert details: {tok}"},
+        lambda tok: {"chat_id": tok, "text": "hello"},
+        lambda tok: {"chat_id": f"room-{tok}", "text": "hello"},
+    ],
+)
+def test_send_message_rejects_configured_token_in_text_or_chat_id(
+    make_payload: Any,
+) -> None:
+    secret_token = "123456:synth-echo-guard-7766"
+    app = create_app(secret_token)
+    client = TestClient(app)
+
+    bad = client.post(
+        f"/bot{secret_token}/sendMessage",
+        json=make_payload(secret_token),
+    )
+    assert bad.status_code == 400
+    body = bad.json()
+    assert body["ok"] is False
+    assert body["error_code"] == 400
+    assert secret_token not in bad.text
+    assert secret_token not in repr(dict(bad.headers))
+    assert app.state.messages == []
+
+    history = client.get(f"/bot{secret_token}/messages")
+    assert history.status_code == 200
+    assert history.json() == {"ok": True, "result": []}
+    assert secret_token not in history.text
+
+    ok = client.post(
+        f"/bot{secret_token}/sendMessage",
+        json={"chat_id": "room-1", "text": "clean message"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["result"]["message_id"] == 1
+    assert secret_token not in ok.text
+    assert secret_token not in repr(app.state.messages)

@@ -91,7 +91,11 @@ def _is_valid_utf8_str(value: str) -> bool:
     return True
 
 
-def _parse_send_message_payload(raw_body: bytes) -> tuple[str | int, str] | JSONResponse:
+def _parse_send_message_payload(
+    raw_body: bytes,
+    *,
+    expected_token: str,
+) -> tuple[str | int, str] | JSONResponse:
     try:
         decoded = raw_body.decode("utf-8")
         payload = json.loads(decoded)
@@ -109,6 +113,8 @@ def _parse_send_message_payload(raw_body: bytes) -> tuple[str | int, str] | JSON
             return _bad_request_response("Bad Request: chat_id must not be empty")
         if not _is_valid_utf8_str(chat_id):
             return _bad_request_response("Bad Request: chat_id must be valid UTF-8")
+        if expected_token in chat_id:
+            return _bad_request_response("Bad Request: chat_id must not contain bot token")
 
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -119,6 +125,8 @@ def _parse_send_message_payload(raw_body: bytes) -> tuple[str | int, str] | JSON
         return _bad_request_response(
             f"Bad Request: message text exceeds {MAX_TEXT_LENGTH} characters"
         )
+    if expected_token in text:
+        return _bad_request_response("Bad Request: message text must not contain bot token")
 
     return chat_id, text
 
@@ -192,7 +200,7 @@ def create_app(
         if planned_status is not None:
             return _fault_response(planned_status, current_retry_after)
 
-        parsed = _parse_send_message_payload(raw_body)
+        parsed = _parse_send_message_payload(raw_body, expected_token=token)
         if isinstance(parsed, JSONResponse):
             return parsed
         chat_id, text = parsed
