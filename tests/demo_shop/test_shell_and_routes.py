@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from demo_shop.app import create_app, validate_bind_host
 from demo_shop.market import snapshot
 from demo_shop.words import BRANDS
-from shop_scraper.config import ShopConfig
+from shop_scraper.config import ConfigError, ShopConfig
 
 _EXTERNAL_URL_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
 _INLINE_SCRIPT_RE = re.compile(r"<script\b(?![^>]*\bsrc=)[^>]*>", re.IGNORECASE)
@@ -118,3 +118,45 @@ def test_bind_guard_refuses_non_loopback_without_container_flag(
     monkeypatch.setenv("SCRAPER_ALLOW_CONTAINER_BIND", "1")
     app = create_app(ShopConfig(host="0.0.0.0"))
     assert app.state.config.host == "0.0.0.0"
+
+
+def test_create_app_sanitizes_invalid_shop_env_without_echoing_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "synth-shop-secret-918273"
+    monkeypatch.setenv("SHOP_CLOCK", secret)
+
+    with pytest.raises(ConfigError) as exc_info:
+        create_app()
+
+    err = exc_info.value
+    assert err.__cause__ is None
+    for rendered in (str(err), repr(err), repr(err.errors()), err.json()):
+        assert secret not in rendered
+
+
+def test_http_responses_and_logs_never_echo_secrets_from_params_paths_or_headers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "synth-header-query-secret-554433"
+    client = TestClient(create_app())
+    headers = {"Authorization": f"Bearer {secret}", "X-Custom-Token": secret}
+
+    with caplog.at_level("DEBUG"):
+        responses = [
+            client.get("/", headers=headers),
+            client.get(f"/product/{secret}", headers=headers),
+            client.get("/api/products", params={"limit": secret}, headers=headers),
+            client.get("/api/products", params={"cursor": secret}, headers=headers),
+            client.get(f"/api/products/{secret}", params={"day": secret}, headers=headers),
+            client.get("/api/products/P0001", params={"day": secret}, headers=headers),
+        ]
+
+    for resp in responses:
+        assert secret not in resp.text
+        for h_val in resp.headers.values():
+            assert secret not in h_val
+
+    app_records = [r for r in caplog.records if not r.name.startswith(("httpx", "httpcore"))]
+    for rec in app_records:
+        assert secret not in rec.getMessage()

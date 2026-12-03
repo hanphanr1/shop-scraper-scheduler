@@ -17,12 +17,13 @@ from typing import Any, Final
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from demo_shop.faults import FaultPlan, missing_price_product_id
 from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
-from shop_scraper.config import ShopConfig
+from shop_scraper.config import ShopConfig, load_shop_config
 from shop_scraper.netguard import require_loopback_bind
 from shop_scraper.schemas import PRODUCT_ID_PATTERN
 
@@ -217,9 +218,17 @@ def create_app(
     sleep: Callable[[float], None] = time.sleep,
 ) -> FastAPI:
     """Create the self-hosted demo shop FastAPI application."""
-    cfg = config if config is not None else ShopConfig()
+    cfg = config if config is not None else load_shop_config()
     validate_bind_host(cfg.host, allow_container=allow_container)
     app = FastAPI(title="Demo Shop", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(RequestValidationError)
+    def handle_request_validation_error(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        _ = (request, exc)
+        return _bad_request()
 
     market = MarketClock(
         mode=cfg.clock,
@@ -345,7 +354,7 @@ def run_shop(
     allow_container: bool | None = None,
 ) -> None:
     """Run the demo shop with uvicorn after enforcing the loopback bind guard."""
-    cfg = config if config is not None else ShopConfig()
+    cfg = config if config is not None else load_shop_config()
     safe_host = validate_bind_host(cfg.host, allow_container=allow_container)
     app = create_app(cfg, allow_container=allow_container)
-    uvicorn.run(app, host=safe_host, port=cfg.port, log_level="info")
+    uvicorn.run(app, host=safe_host, port=cfg.port, log_level="info", access_log=False)
