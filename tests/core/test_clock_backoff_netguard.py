@@ -66,6 +66,22 @@ def test_backoff_delay_bounds_cap_and_determinism() -> None:
     assert 0.0 <= huge <= 8.0
 
 
+def test_backoff_delay_attempt_61_boundary_respects_exponential_bound() -> None:
+    class _MaxRng(random.Random):
+        def uniform(self, a: float, b: float) -> float:
+            return b
+
+    # At attempt 61 with base=2**-60 and cap=8, base * 2**60 == 1.0 (< cap)
+    assert backoff_delay(61, base=2.0**-60, cap=8.0, rng=_MaxRng()) == pytest.approx(1.0)
+    assert backoff_delay(63, base=2.0**-60, cap=8.0, rng=_MaxRng()) == pytest.approx(4.0)
+    assert backoff_delay(64, base=2.0**-60, cap=8.0, rng=_MaxRng()) == pytest.approx(8.0)
+    assert backoff_delay(10_000, base=2.0**-60, cap=8.0, rng=_MaxRng()) == pytest.approx(8.0)
+
+    rng = random.Random(123)
+    samples = [backoff_delay(61, base=2.0**-60, cap=8.0, rng=rng) for _ in range(50)]
+    assert all(0.0 <= s <= 1.0 for s in samples)
+
+
 @pytest.mark.parametrize(
     ("attempt", "base", "cap"),
     [

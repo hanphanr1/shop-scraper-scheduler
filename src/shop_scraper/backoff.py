@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 
 
@@ -21,6 +22,9 @@ def backoff_delay(
     if base == 0.0 or cap == 0.0:
         return 0.0
 
-    exponent = attempt - 1
-    upper = cap if exponent >= 60 else min(cap, base * float(1 << exponent))
+    try:
+        scaled = math.ldexp(base, attempt - 1)
+    except OverflowError:
+        scaled = cap
+    upper = min(cap, scaled)
     return rng.uniform(0.0, upper)
