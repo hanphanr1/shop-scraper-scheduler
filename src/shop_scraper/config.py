@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from shop_scraper.logging_setup import redact
 from shop_scraper.netguard import require_allowed_host
 from shop_scraper.schemas import ChangeKind
 
@@ -44,7 +46,7 @@ def _parse_alert_kinds(value: Any) -> tuple[ChangeKind, ...]:
         try:
             kind = ChangeKind(item)
         except ValueError as exc:
-            raise ValueError(f"invalid alert_kinds entry: {item!r}") from exc
+            raise ValueError("invalid alert_kinds entry") from exc
         if kind not in ALERTABLE_NON_PRICE_KINDS:
             raise ValueError(
                 f"alert_kinds does not accept {kind.value!r}; "
@@ -209,11 +211,65 @@ class Settings(BaseSettings):
         )
 
 
+class ConfigError(ValueError):
+    """Sanitized configuration error exposing field locations and reasons without raw inputs."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self._errors: tuple[dict[str, Any], ...] = tuple(
+            {
+                "loc": tuple(str(part) for part in item.get("loc", ())),
+                "type": str(item.get("type", "value_error")),
+                "msg": redact(str(item.get("msg", "invalid configuration"))),
+            }
+            for item in errors
+        )
+        parts: list[str] = []
+        for entry in self._errors:
+            loc_str = ".".join(entry["loc"]) if entry["loc"] else "settings"
+            parts.append(f"{loc_str}: {entry['msg']}")
+        summary = "; ".join(parts) if parts else "invalid configuration"
+        super().__init__(f"Invalid configuration: {summary}")
+
+    @classmethod
+    def from_validation_error(cls, exc: ValidationError) -> ConfigError:
+        raw_errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        sanitized = [
+            {
+                "loc": err.get("loc", ()),
+                "type": err.get("type", "value_error"),
+                "msg": err.get("msg", "invalid configuration"),
+            }
+            for err in raw_errors
+        ]
+        return cls(sanitized)
+
+    def errors(self) -> list[dict[str, Any]]:
+        """Return sanitized error items containing only loc, type, and msg."""
+        return [
+            {"loc": entry["loc"], "type": entry["type"], "msg": entry["msg"]}
+            for entry in self._errors
+        ]
+
+    def json(self) -> str:
+        """Return sanitized error list encoded as JSON without raw input or ctx values."""
+        serializable = [
+            {"loc": list(entry["loc"]), "type": entry["type"], "msg": entry["msg"]}
+            for entry in self._errors
+        ]
+        return json.dumps(serializable, ensure_ascii=False)
+
+
 def load_settings() -> Settings:
     """Load application settings strictly from environment variables."""
-    return Settings()
+    try:
+        return Settings()
+    except ValidationError as exc:
+        raise ConfigError.from_validation_error(exc) from None
 
 
 def load_shop_config() -> ShopConfig:
     """Load demo-shop settings strictly from environment variables."""
-    return ShopConfig()
+    try:
+        return ShopConfig()
+    except ValidationError as exc:
+        raise ConfigError.from_validation_error(exc) from None

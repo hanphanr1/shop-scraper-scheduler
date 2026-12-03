@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from shop_scraper.config import Settings, ShopConfig, load_settings, load_shop_config
+from shop_scraper.config import (
+    ConfigError,
+    Settings,
+    ShopConfig,
+    load_settings,
+    load_shop_config,
+)
 from shop_scraper.schemas import ChangeKind
 
 
@@ -156,7 +162,7 @@ def test_interval_minimum_and_alert_kinds_validation(
     assert load_settings().alert_kinds == ()
 
     monkeypatch.setenv("SCRAPER_ALERT_KINDS", "price_down")
-    with pytest.raises(ValidationError, match="alert_kinds"):
+    with pytest.raises(ConfigError, match="alert_kinds"):
         load_settings()
 
 
@@ -187,21 +193,41 @@ def test_validation_error_never_leaks_token_or_credential_url(
     monkeypatch.setenv("SCRAPER_CHAT_ID", "1001")
     monkeypatch.setenv("SCRAPER_TARGET_URL", "https://disallowed.invalid/")
 
-    with pytest.raises(ValidationError) as exc_info:
+    with pytest.raises(ConfigError) as exc_info:
         load_settings()
-    assert synthetic_token not in str(exc_info.value)
+    err = exc_info.value
+    assert err.__cause__ is None
+    assert synthetic_token not in str(err)
+    assert synthetic_token not in repr(err)
+    assert synthetic_token not in repr(err.errors())
+    assert synthetic_token not in err.json()
+    assert err.errors()
+    for item in err.errors():
+        assert set(item.keys()) == {"loc", "type", "msg"}
+        assert "input" not in item
+        assert "ctx" not in item
+    assert "allowed_target_hosts" in str(err)
 
-    # Credential-bearing invalid URL must not appear in validator messages
+    # Credential-bearing invalid URL must not appear in ConfigError str/errors/json
     url_secret = "synth-url-secret-773311"
     monkeypatch.setenv(
         "SCRAPER_TARGET_URL",
         f"ftp://operator:{url_secret}@127.0.0.1/bot{synthetic_token}",
     )
-    with pytest.raises(ValidationError) as url_exc_info:
+    with pytest.raises(ConfigError) as url_exc_info:
         load_settings()
-    rendered_url_err = str(url_exc_info.value)
-    assert url_secret not in rendered_url_err
-    assert synthetic_token not in rendered_url_err
+    url_err = url_exc_info.value
+    for rendered in (str(url_err), repr(url_err), repr(url_err.errors()), url_err.json()):
+        assert url_secret not in rendered
+        assert synthetic_token not in rendered
+
+    # ShopConfig loading boundary also raises sanitized ConfigError
+    monkeypatch.setenv("SHOP_PORT", "not-a-port")
+    with pytest.raises(ConfigError) as shop_exc_info:
+        load_shop_config()
+    assert shop_exc_info.value.__cause__ is None
+    assert "not-a-port" not in shop_exc_info.value.json()
+    assert any(item["loc"] == ("port",) for item in shop_exc_info.value.errors())
 
 
 def test_database_url_excluded_from_repr(monkeypatch: pytest.MonkeyPatch) -> None:
