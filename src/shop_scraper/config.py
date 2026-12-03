@@ -1,0 +1,221 @@
+"""Environment-only application and demo-shop configuration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any, Final, Literal
+from urllib.parse import urlparse
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from shop_scraper.schemas import ChangeKind
+
+ALERTABLE_NON_PRICE_KINDS: Final[frozenset[ChangeKind]] = frozenset(
+    {
+        ChangeKind.BACK_IN_STOCK,
+        ChangeKind.OUT_OF_STOCK,
+        ChangeKind.NEW_PRODUCT,
+        ChangeKind.REMOVED_PRODUCT,
+    }
+)
+
+
+def _parse_csv_hosts(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        items = [part.strip().lower() for part in value.split(",") if part.strip()]
+        return tuple(items)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [str(part).strip().lower() for part in value if str(part).strip()]
+        return tuple(items)
+    raise ValueError("host allowlist must be a comma-separated string or sequence")
+
+
+def _parse_alert_kinds(value: Any) -> tuple[ChangeKind, ...]:
+    if isinstance(value, str):
+        raw_items = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        raw_items = [str(part).strip() for part in value if str(part).strip()]
+    else:
+        raise ValueError("alert_kinds must be a comma-separated string or sequence")
+
+    parsed: list[ChangeKind] = []
+    for item in raw_items:
+        try:
+            kind = ChangeKind(item)
+        except ValueError as exc:
+            raise ValueError(f"invalid alert_kinds entry: {item!r}") from exc
+        if kind not in ALERTABLE_NON_PRICE_KINDS:
+            raise ValueError(
+                f"alert_kinds does not accept {kind.value!r}; "
+                "use alert_price_drop_pct / alert_price_rise_pct for price changes"
+            )
+        if kind not in parsed:
+            parsed.append(kind)
+    return tuple(parsed)
+
+
+def _blank_to_none(value: Any) -> Any:
+    if isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, SecretStr) and not value.get_secret_value().strip():
+        return None
+    return value
+
+
+def _check_url_host_allowed(url: str, allowed_hosts: tuple[str, ...], field_label: str) -> None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise ValueError(f"{url!r} must be an http(s) URL with a valid host")
+    if host not in allowed_hosts:
+        raise ValueError(
+            f"host {host!r} is not in {field_label} ({', '.join(allowed_hosts) or 'empty'})"
+        )
+
+
+class ShopConfig(BaseSettings):
+    """Configuration for the bundled self-hosted demo shop (env prefix: SHOP_)."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SHOP_",
+        env_file=None,
+        extra="ignore",
+        frozen=True,
+    )
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8611, ge=1, le=65535)
+    seed: int = Field(default=20260101, ge=0)
+    catalogue_size: int = Field(default=60, ge=1, le=1000)
+    page_size: int = Field(default=12, ge=1, le=50)
+    clock: Literal["fixed", "wall"] = "fixed"
+    day: int = Field(default=0, ge=0)
+    day_seconds: int = Field(default=60, ge=1)
+
+    fault_latency_ms: int = Field(default=0, ge=0)
+    fault_error_burst: int = Field(default=0, ge=0)
+    fault_error_every: int = Field(default=0, ge=0)
+    fault_missing_price_loads: int = Field(default=0, ge=-1)
+    fault_reorder: bool = False
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the scraper pipeline, alerts, scheduler, and dashboard."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SCRAPER_",
+        env_file=None,
+        extra="ignore",
+        frozen=True,
+    )
+
+    # Storage and paths
+    database_url: str = "sqlite:///data/shop_scraper.db"
+    data_dir: Path = Path("data")
+    export_dir: Path = Path("exports")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    # Scraper target & politeness
+    target_url: str = "http://127.0.0.1:8611/"
+    allowed_target_hosts: Annotated[tuple[str, ...], NoDecode] = ("127.0.0.1", "localhost")
+    user_agent: str = "shop-scraper-scheduler/0.1 (+https://example.com/bot)"
+    min_interval_seconds: float = Field(default=1.0, ge=0.0)
+    scroll_pause_ms: int = Field(default=250, ge=0)
+    robots_timeout_seconds: float = Field(default=5.0, gt=0.0)
+    nav_timeout_seconds: float = Field(default=15.0, gt=0.0)
+    element_timeout_seconds: float = Field(default=5.0, gt=0.0)
+    pass_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    inpage_retries: int = Field(default=3, ge=0)
+    max_attempts: int = Field(default=4, ge=1)
+    backoff_base_seconds: float = Field(default=0.5, gt=0.0)
+    backoff_cap_seconds: float = Field(default=8.0, gt=0.0)
+
+    # Alerts & mock chat
+    chat_base_url: str | None = None
+    chat_bot_token: SecretStr | None = None
+    chat_id: str | None = None
+    allowed_chat_hosts: Annotated[tuple[str, ...], NoDecode] = ("127.0.0.1", "localhost")
+    alert_price_drop_pct: float | None = Field(default=10.0, gt=0.0)
+    alert_price_rise_pct: float | None = Field(default=None, gt=0.0)
+    alert_kinds: Annotated[tuple[ChangeKind, ...], NoDecode] = (ChangeKind.BACK_IN_STOCK,)
+    alert_timeout_seconds: float = Field(default=5.0, gt=0.0)
+    alert_max_attempts: int = Field(default=5, ge=1)
+    alert_backoff_base_seconds: float = Field(default=1.0, gt=0.0)
+    alert_backoff_cap_seconds: float = Field(default=60.0, gt=0.0)
+    alert_max_wait_seconds: float = Field(default=30.0, ge=0.0)
+
+    # Scheduling, dashboard, mock chat server & bind guard
+    interval_seconds: int = Field(default=1800, ge=10)
+    dashboard_host: str = "127.0.0.1"
+    dashboard_port: int = Field(default=8610, ge=1, le=65535)
+    dashboard_allowed_hosts: Annotated[tuple[str, ...], NoDecode] = ("127.0.0.1", "localhost")
+    chat_host: str = "127.0.0.1"
+    chat_port: int = Field(default=8612, ge=1, le=65535)
+    allow_container_bind: bool = False
+
+    @field_validator(
+        "allowed_target_hosts",
+        "allowed_chat_hosts",
+        "dashboard_allowed_hosts",
+        mode="before",
+    )
+    @classmethod
+    def _validate_host_lists(cls, value: Any) -> tuple[str, ...]:
+        return _parse_csv_hosts(value)
+
+    @field_validator("alert_kinds", mode="before")
+    @classmethod
+    def _validate_alert_kinds(cls, value: Any) -> tuple[ChangeKind, ...]:
+        return _parse_alert_kinds(value)
+
+    @field_validator(
+        "chat_base_url",
+        "chat_bot_token",
+        "chat_id",
+        "alert_price_drop_pct",
+        "alert_price_rise_pct",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_blank_optional(cls, value: Any) -> Any:
+        return _blank_to_none(value)
+
+    @model_validator(mode="after")
+    def _validate_cross_fields(self) -> Settings:
+        _check_url_host_allowed(
+            self.target_url,
+            self.allowed_target_hosts,
+            "allowed_target_hosts",
+        )
+        if self.chat_base_url is not None:
+            _check_url_host_allowed(
+                self.chat_base_url,
+                self.allowed_chat_hosts,
+                "allowed_chat_hosts",
+            )
+        if self.backoff_cap_seconds < self.backoff_base_seconds:
+            raise ValueError("backoff_cap_seconds must be >= backoff_base_seconds")
+        if self.alert_backoff_cap_seconds < self.alert_backoff_base_seconds:
+            raise ValueError("alert_backoff_cap_seconds must be >= alert_backoff_base_seconds")
+        return self
+
+    @property
+    def alerts_enabled(self) -> bool:
+        """True only when chat URL, non-empty token, and chat ID are all configured."""
+        return (
+            self.chat_base_url is not None
+            and self.chat_bot_token is not None
+            and bool(self.chat_bot_token.get_secret_value().strip())
+            and self.chat_id is not None
+        )
+
+
+def load_settings() -> Settings:
+    """Load application settings strictly from environment variables."""
+    return Settings()
+
+
+def load_shop_config() -> ShopConfig:
+    """Load demo-shop settings strictly from environment variables."""
+    return ShopConfig()

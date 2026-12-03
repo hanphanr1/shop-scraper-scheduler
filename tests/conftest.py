@@ -6,8 +6,11 @@ import os
 import random
 import sys
 import time
+from pathlib import Path
 
 import pytest
+
+from shop_scraper.config import Settings
 
 DEFAULT_SUITE_BUDGET_SECONDS = 45.0
 _SESSION_START_KEY: pytest.StashKey[float] = pytest.StashKey()
@@ -55,6 +58,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             file=sys.stderr,
         )
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """Isolated Settings pointing at a temporary directory."""
+    return Settings(
+        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        data_dir=tmp_path / "data",
+        export_dir=tmp_path / "exports",
+    )
 
 
 @pytest.fixture

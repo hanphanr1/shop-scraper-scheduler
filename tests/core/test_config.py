@@ -1,0 +1,168 @@
+"""Tests for Settings and ShopConfig configuration loading and validation."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from shop_scraper.config import Settings, ShopConfig, load_settings, load_shop_config
+from shop_scraper.schemas import ChangeKind
+
+
+def _clear_scraper_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(os.environ):
+        if key.startswith(("SCRAPER_", "SHOP_")):
+            monkeypatch.delenv(key, raising=False)
+
+
+def test_settings_defaults_match_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_scraper_env(monkeypatch)
+    s = load_settings()
+    assert s.target_url == "http://127.0.0.1:8611/"
+    assert s.allowed_target_hosts == ("127.0.0.1", "localhost")
+    assert s.allowed_chat_hosts == ("127.0.0.1", "localhost")
+    assert s.dashboard_allowed_hosts == ("127.0.0.1", "localhost")
+    assert s.min_interval_seconds == 1.0
+    assert s.scroll_pause_ms == 250
+    assert s.robots_timeout_seconds == 5.0
+    assert s.nav_timeout_seconds == 15.0
+    assert s.element_timeout_seconds == 5.0
+    assert s.pass_timeout_seconds == 60.0
+    assert s.inpage_retries == 3
+    assert s.max_attempts == 4
+    assert s.backoff_base_seconds == 0.5
+    assert s.backoff_cap_seconds == 8.0
+    assert s.export_dir == Path("exports")
+    assert s.data_dir == Path("data")
+    assert s.alert_price_drop_pct == 10.0
+    assert s.alert_price_rise_pct is None
+    assert s.alert_kinds == (ChangeKind.BACK_IN_STOCK,)
+    assert s.alert_timeout_seconds == 5.0
+    assert s.alert_max_attempts == 5
+    assert s.alert_backoff_base_seconds == 1.0
+    assert s.alert_backoff_cap_seconds == 60.0
+    assert s.alert_max_wait_seconds == 30.0
+    assert s.interval_seconds == 1800
+    assert s.dashboard_host == "127.0.0.1"
+    assert s.dashboard_port == 8610
+    assert s.chat_host == "127.0.0.1"
+    assert s.chat_port == 8612
+    assert s.allow_container_bind is False
+    assert s.alerts_enabled is False
+
+
+def test_shop_config_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_scraper_env(monkeypatch)
+    cfg = load_shop_config()
+    assert cfg.host == "127.0.0.1"
+    assert cfg.port == 8611
+    assert cfg.catalogue_size == 60
+    assert cfg.page_size == 12
+    assert cfg.clock == "fixed"
+    assert cfg.day == 0
+    assert cfg.fault_latency_ms == 0
+    assert cfg.fault_error_burst == 0
+    assert cfg.fault_error_every == 0
+    assert cfg.fault_missing_price_loads == 0
+    assert cfg.fault_reorder is False
+
+    monkeypatch.setenv("SHOP_CLOCK", "wall")
+    monkeypatch.setenv("SHOP_FAULT_MISSING_PRICE_LOADS", "-1")
+    monkeypatch.setenv("SHOP_FAULT_REORDER", "1")
+    cfg2 = ShopConfig()
+    assert cfg2.clock == "wall"
+    assert cfg2.fault_missing_price_loads == -1
+    assert cfg2.fault_reorder is True
+
+
+def test_settings_never_autoloads_dotenv(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    (tmp_path / ".env").write_text(
+        "SCRAPER_INTERVAL_SECONDS=99\nSHOP_DAY=9\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert load_settings().interval_seconds == 1800
+    assert load_shop_config().day == 0
+
+
+def test_target_host_allowlist_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_scraper_env(monkeypatch)
+    with pytest.raises(ValidationError, match="allowed_target_hosts"):
+        Settings(target_url="https://unapproved.test/")
+
+    monkeypatch.setenv("SCRAPER_TARGET_URL", "http://demo-shop:8611/")
+    monkeypatch.setenv("SCRAPER_ALLOWED_TARGET_HOSTS", "127.0.0.1, localhost, demo-shop")
+    s = load_settings()
+    assert s.allowed_target_hosts == ("127.0.0.1", "localhost", "demo-shop")
+    assert s.target_url == "http://demo-shop:8611/"
+
+
+def test_chat_host_allowlist_and_alerts_enabled_logic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+
+    # Disallowed chat host raises even if other alert fields are missing
+    with pytest.raises(ValidationError, match="allowed_chat_hosts"):
+        Settings(chat_base_url="https://chat.invalid/")
+
+    # Partial config keeps alerts disabled
+    partial = Settings(chat_base_url="http://127.0.0.1:8612", chat_id="1001")
+    assert partial.alerts_enabled is False
+
+    # Empty strings in env are treated as unset
+    monkeypatch.setenv("SCRAPER_CHAT_BASE_URL", "")
+    monkeypatch.setenv("SCRAPER_CHAT_BOT_TOKEN", "")
+    monkeypatch.setenv("SCRAPER_CHAT_ID", "")
+    assert load_settings().alerts_enabled is False
+
+    # Complete config enables alerts
+    secret = "test-bot-secret-token-987654"
+    enabled = Settings(
+        chat_base_url="http://127.0.0.1:8612",
+        chat_bot_token=SecretStr(secret),
+        chat_id="1001",
+    )
+    assert enabled.alerts_enabled is True
+    assert secret not in repr(enabled)
+    assert secret not in str(enabled)
+    assert secret not in enabled.model_dump_json()
+
+
+def test_interval_minimum_and_alert_kinds_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    with pytest.raises(ValidationError):
+        Settings(interval_seconds=9)
+    assert Settings(interval_seconds=10).interval_seconds == 10
+
+    monkeypatch.setenv("SCRAPER_ALERT_KINDS", "back_in_stock, out_of_stock, new_product")
+    s = load_settings()
+    assert s.alert_kinds == (
+        ChangeKind.BACK_IN_STOCK,
+        ChangeKind.OUT_OF_STOCK,
+        ChangeKind.NEW_PRODUCT,
+    )
+
+    monkeypatch.setenv("SCRAPER_ALERT_KINDS", "")
+    assert load_settings().alert_kinds == ()
+
+    monkeypatch.setenv("SCRAPER_ALERT_KINDS", "price_down")
+    with pytest.raises(ValidationError, match="alert_kinds"):
+        load_settings()
+
+
+def test_backoff_cap_must_be_ge_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_scraper_env(monkeypatch)
+    with pytest.raises(ValidationError, match="backoff_cap_seconds"):
+        Settings(backoff_base_seconds=5.0, backoff_cap_seconds=1.0)
+    with pytest.raises(ValidationError, match="alert_backoff_cap_seconds"):
+        Settings(alert_backoff_base_seconds=10.0, alert_backoff_cap_seconds=5.0)
