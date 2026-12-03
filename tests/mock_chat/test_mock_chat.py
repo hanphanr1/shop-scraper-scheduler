@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import io
 import logging
 from collections import deque
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
@@ -742,3 +744,67 @@ def test_send_message_rejects_configured_token_in_text_or_chat_id(
     assert ok.json()["result"]["message_id"] == 1
     assert secret_token not in ok.text
     assert secret_token not in repr(app.state.messages)
+
+
+def test_run_server_uvicorn_log_config_redacts_exception_tracebacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_token = "123456:synth-uvicorn-secret-9080"
+    other_token = "654321:synth-other-bot-4050"
+    captured: dict[str, Any] = {}
+
+    def fake_uvicorn_run(app: Any, **kwargs: Any) -> None:
+        captured["app"] = app
+        captured["kwargs"] = kwargs
+
+    monkeypatch.setattr("mock_chat.app.uvicorn.run", fake_uvicorn_run)
+    run_server(secret_token, host="127.0.0.1", port=18612)
+
+    log_config = captured["kwargs"].get("log_config")
+    assert isinstance(log_config, dict)
+    assert secret_token not in repr(log_config)
+
+    logger_names = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
+    saved_state: dict[str, tuple[list[logging.Handler], int, bool]] = {}
+    for name in logger_names:
+        lg = logging.getLogger(name)
+        saved_state[name] = (list(lg.handlers), lg.level, lg.propagate)
+
+    try:
+        config = uvicorn.Config(app=captured["app"], **captured["kwargs"])
+        config.configure_logging()
+
+        for target_name in ("uvicorn.error", "uvicorn"):
+            lg = logging.getLogger(target_name)
+            buf = io.StringIO()
+            stream_handlers = [h for h in lg.handlers if isinstance(h, logging.StreamHandler)]
+            assert stream_handlers, f"expected configured StreamHandler on {target_name}"
+            for handler in stream_handlers:
+                handler.setStream(buf)
+
+            try:
+                raise RuntimeError(
+                    f"dispatch failed for http://127.0.0.1:8612/bot{secret_token}/sendMessage "
+                    f"(token={secret_token}, other=/bot{other_token}/getMe)"
+                )
+            except RuntimeError:
+                lg.exception(
+                    "unhandled error on /bot%s/sendMessage with %s",
+                    secret_token,
+                    secret_token,
+                )
+
+            output = buf.getvalue()
+            assert "Traceback" in output
+            assert "RuntimeError" in output
+            assert secret_token not in output
+            assert other_token not in output
+            assert "/bot[REDACTED]/sendMessage" in output
+            assert "/bot[REDACTED]/getMe" in output
+            assert "token=[REDACTED]" in output
+    finally:
+        for name, (handlers, level, propagate) in saved_state.items():
+            lg = logging.getLogger(name)
+            lg.handlers[:] = handlers
+            lg.setLevel(level)
+            lg.propagate = propagate

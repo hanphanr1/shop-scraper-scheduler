@@ -11,12 +11,14 @@ from http import HTTPStatus
 from typing import Any, Final
 
 import uvicorn
+import uvicorn.logging
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from shop_scraper.clock import Clock, SystemClock
+from shop_scraper.logging_setup import RedactingFilter, RedactingFormatterWrapper
 from shop_scraper.netguard import require_loopback_bind
 
 MAX_TEXT_LENGTH: Final[int] = 4096
@@ -255,6 +257,85 @@ def create_app(
     return app
 
 
+def _build_uvicorn_log_config(token: str) -> dict[str, Any]:
+    """Build a Uvicorn dictConfig that redacts bot paths and the configured token."""
+    secrets = (token,)
+
+    def _make_filter() -> RedactingFilter:
+        return RedactingFilter(secrets)
+
+    def _make_default_formatter(
+        *,
+        fmt: str = "%(levelprefix)s %(message)s",
+        use_colors: bool | None = None,
+    ) -> RedactingFormatterWrapper:
+        return RedactingFormatterWrapper(
+            uvicorn.logging.DefaultFormatter(fmt=fmt, use_colors=use_colors),
+            secrets,
+        )
+
+    def _make_access_formatter(
+        *,
+        fmt: str = '%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+        use_colors: bool | None = None,
+    ) -> RedactingFormatterWrapper:
+        return RedactingFormatterWrapper(
+            uvicorn.logging.AccessFormatter(fmt=fmt, use_colors=use_colors),
+            secrets,
+        )
+
+    return {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "filters": {
+            "redacting": {"()": _make_filter},
+        },
+        "formatters": {
+            "default": {
+                "()": _make_default_formatter,
+                "fmt": "%(levelprefix)s %(message)s",
+                "use_colors": False,
+            },
+            "access": {
+                "()": _make_access_formatter,
+                "fmt": '%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+                "use_colors": False,
+            },
+        },
+        "handlers": {
+            "default": {
+                "class": "logging.StreamHandler",
+                "formatter": "default",
+                "filters": ["redacting"],
+                "stream": "ext://sys.stderr",
+            },
+            "access": {
+                "class": "logging.StreamHandler",
+                "formatter": "access",
+                "filters": ["redacting"],
+                "stream": "ext://sys.stdout",
+            },
+        },
+        "loggers": {
+            "uvicorn": {
+                "handlers": ["default"],
+                "level": "WARNING",
+                "propagate": False,
+            },
+            "uvicorn.error": {
+                "handlers": ["default"],
+                "level": "WARNING",
+                "propagate": False,
+            },
+            "uvicorn.access": {
+                "handlers": [],
+                "level": "WARNING",
+                "propagate": False,
+            },
+        },
+    }
+
+
 def run_server(
     token: str,
     host: str = "127.0.0.1",
@@ -262,7 +343,7 @@ def run_server(
     *,
     allow_container: bool = False,
 ) -> None:
-    """Serve the mock chat API on a guarded host with request-path access logging disabled."""
+    """Serve the mock chat API on a guarded host with redacted, access-log-free Uvicorn logging."""
     safe_host = require_loopback_bind(host, allow_container=allow_container)
     app = create_app(token)
     uvicorn.run(
@@ -271,4 +352,5 @@ def run_server(
         port=port,
         access_log=False,
         log_level="warning",
+        log_config=_build_uvicorn_log_config(token),
     )
