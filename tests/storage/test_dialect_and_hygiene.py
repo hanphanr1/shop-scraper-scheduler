@@ -124,3 +124,77 @@ def test_detect_changes_rejects_unpersisted_run(
     )
     with pytest.raises(ValueError, match="run must be persisted"):
         detect_changes(session, detached_run, (), complete=True, clock=fixed_clock)
+
+
+def test_postgres_integration_fixture_uses_isolated_schema_and_never_calls_drop_all() -> None:
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.schema import CreateSchema, DropSchema
+    from tests.storage.builders import make_record, seed_day
+    from tests.storage.test_postgres_integration import (
+        _bind_isolated_schema,
+        _make_test_schema_name,
+    )
+
+    from shop_scraper.db.engine import init_db, make_session_factory
+    from shop_scraper.db.models import Product
+
+    pg_test_file = Path(__file__).with_name("test_postgres_integration.py")
+    tree = ast.parse(pg_test_file.read_text(encoding="utf-8"), filename=str(pg_test_file))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            assert node.attr != "drop_all", "test_postgres_integration.py must never call drop_all"
+
+    schema_a = _make_test_schema_name()
+    schema_b = _make_test_schema_name()
+    assert schema_a != schema_b
+    assert schema_a.startswith("test_")
+    assert len(schema_a) == 5 + 32
+
+    pg_dialect = postgresql.dialect()
+    create_sql = str(CreateSchema(schema_a, if_not_exists=False).compile(dialect=pg_dialect))
+    drop_sql = str(DropSchema(schema_a, cascade=True, if_exists=True).compile(dialect=pg_dialect))
+    assert f"CREATE SCHEMA {schema_a}" in create_sql
+    assert f"DROP SCHEMA IF EXISTS {schema_a} CASCADE" in drop_sql
+
+    # Verify _bind_isolated_schema isolates DDL and DML away from the default schema.
+    from sqlalchemy.pool import StaticPool
+
+    attached_eng = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    try:
+        with attached_eng.begin() as conn:
+            conn.exec_driver_sql(f'ATTACH DATABASE ":memory:" AS "{schema_a}"')
+        scoped = _bind_isolated_schema(attached_eng, schema_a)
+        init_db(scoped)
+        factory = make_session_factory(scoped)
+        with factory() as db_session:
+            seed_day(db_session, date(2026, 1, 1), [make_record("P0001")])
+            db_session.commit()
+            assert db_session.scalars(select(Product)).one().product_id == "P0001"
+        with attached_eng.connect() as conn:
+            main_tables = (
+                conn.exec_driver_sql("SELECT name FROM main.sqlite_master WHERE type='table'")
+                .scalars()
+                .all()
+            )
+            iso_tables = (
+                conn.exec_driver_sql(
+                    f"SELECT name FROM \"{schema_a}\".sqlite_master WHERE type='table'"
+                )
+                .scalars()
+                .all()
+            )
+        assert main_tables == []
+        assert set(iso_tables) == {
+            "alerts",
+            "changes",
+            "observations",
+            "products",
+            "rejects",
+            "runs",
+        }
+    finally:
+        attached_eng.dispose()

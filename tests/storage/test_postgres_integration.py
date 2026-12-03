@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import os
+import re
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import Engine, event, func, select
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateSchema, DropSchema
 from tests.storage.builders import make_alert, make_record, make_reject, make_run, seed_day
 
 from shop_scraper.clock import FixedClock
 from shop_scraper.db.engine import init_db, make_engine, make_session_factory
-from shop_scraper.db.models import Alert, Base, Change, Observation, Product, Run
+from shop_scraper.db.models import Alert, Change, Observation, Product, Run
 from shop_scraper.schemas import (
     AlertStatus,
     ChangeKind,
@@ -26,6 +30,8 @@ from shop_scraper.schemas import (
 )
 from shop_scraper.storage.detect import detect_changes
 from shop_scraper.storage.ingest import store_records
+
+_SCHEMA_NAME_RE = re.compile(r"\Atest_[0-9a-f]{32}\Z")
 
 
 def _validated_postgres_url(raw_url: str) -> str:
@@ -39,29 +45,67 @@ def _validated_postgres_url(raw_url: str) -> str:
     return raw_url
 
 
+def _make_test_schema_name() -> str:
+    """Generate a collision-free schema identifier for one PostgreSQL test."""
+    name = f"test_{uuid.uuid4().hex}"
+    if _SCHEMA_NAME_RE.fullmatch(name) is None:  # pragma: no cover - defensive
+        raise ValueError("invalid test schema identifier")
+    return name
+
+
+def _bind_isolated_schema(engine: Engine, schema_name: str) -> Engine:
+    """Bind connections to an isolated schema via search_path and schema_translate_map."""
+    if _SCHEMA_NAME_RE.fullmatch(schema_name) is None:
+        raise ValueError("invalid test schema identifier")
+
+    if engine.dialect.name == "postgresql":
+
+        def _set_search_path(dbapi_connection: Any, _connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute(f'SET search_path TO "{schema_name}"')
+            finally:
+                cursor.close()
+
+        event.listen(engine, "connect", _set_search_path)
+        engine.dispose()
+
+    return engine.execution_options(schema_translate_map={None: schema_name})
+
+
 @pytest.fixture
 def pg_session() -> Iterator[Session]:
-    """Yield a clean PostgreSQL session when TEST_POSTGRES_URL is set, else skip."""
+    """Yield an isolated per-test PostgreSQL schema session when TEST_POSTGRES_URL is set."""
     raw_url = os.environ.get("TEST_POSTGRES_URL", "").strip()
     if not raw_url:
         pytest.skip("TEST_POSTGRES_URL is not set")
 
     dsn = _validated_postgres_url(raw_url)
+    schema_name = _make_test_schema_name()
     engine = make_engine(dsn)
-    Base.metadata.drop_all(bind=engine)
-    init_db(engine)
-    factory = make_session_factory(engine)
+    schema_created = False
     try:
+        with engine.begin() as conn:
+            conn.execute(CreateSchema(schema_name, if_not_exists=False))
+        schema_created = True
+
+        scoped_engine = _bind_isolated_schema(engine, schema_name)
+        init_db(scoped_engine)
+        factory = make_session_factory(scoped_engine)
         with factory() as session:
             yield session
             session.rollback()
     finally:
-        Base.metadata.drop_all(bind=engine)
+        if schema_created:
+            with engine.begin() as conn:
+                conn.execute(DropSchema(schema_name, cascade=True, if_exists=True))
         engine.dispose()
 
 
 @pytest.mark.integration
 def test_postgres_unique_and_integrity_constraints(pg_session: Session) -> None:
+    current_schema = pg_session.execute(select(func.current_schema())).scalar_one()
+    assert isinstance(current_schema, str) and current_schema.startswith("test_")
     clock = FixedClock(
         start=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
         step=timedelta(seconds=1),
