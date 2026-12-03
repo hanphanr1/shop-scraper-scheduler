@@ -6,13 +6,17 @@ import os
 import random
 import sys
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 
 from shop_scraper.clock import FixedClock
 from shop_scraper.config import Settings
+from shop_scraper.db.engine import init_db, make_engine, make_session_factory
 
 DEFAULT_SUITE_BUDGET_SECONDS = 45.0
 _SESSION_START_KEY: pytest.StashKey[float] = pytest.StashKey()
@@ -70,6 +74,25 @@ def settings(tmp_path: Path) -> Settings:
         data_dir=tmp_path / "data",
         export_dir=tmp_path / "exports",
     )
+
+
+@pytest.fixture
+def engine(settings: Settings) -> Iterator[Engine]:
+    """Initialized SQLite engine backed by a temporary database file."""
+    eng = make_engine(settings.database_url)
+    init_db(eng)
+    try:
+        yield eng
+    finally:
+        eng.dispose()
+
+
+@pytest.fixture
+def session(engine: Engine) -> Iterator[Session]:
+    """Database session bound to the temporary test engine."""
+    factory = make_session_factory(engine)
+    with factory() as db_session:
+        yield db_session
 
 
 @pytest.fixture
