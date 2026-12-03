@@ -327,3 +327,37 @@ def test_url_and_chat_credential_fields_excluded_from_repr_and_str(
     for rendered in (repr(constructed), str(constructed)):
         assert "synth-pw-target" not in rendered
         assert "synth-pw-chat" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("env_key", "field_name"),
+    [
+        ("SCRAPER_TARGET_URL", "target_url"),
+        ("SCRAPER_CHAT_BASE_URL", "chat_base_url"),
+    ],
+)
+def test_malformed_nfkc_url_with_credentials_never_leaks_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: str,
+    field_name: str,
+) -> None:
+    _clear_scraper_env(monkeypatch)
+    marker = "synthetic-marker"
+    # Fullwidth solidus U+FF0F triggers urlparse() NFKC ValueError before credential checks.
+    malformed_url = "http://user:synthetic-marker@127.0.0.1" + "\uff0f" + "path"
+    monkeypatch.setenv(env_key, malformed_url)
+
+    with pytest.raises(ValidationError) as direct_exc:
+        Settings()
+    assert marker not in str(direct_exc.value)
+    assert "invalid URL" in str(direct_exc.value)
+
+    with pytest.raises(ConfigError) as load_exc:
+        load_settings()
+    err = load_exc.value
+    assert err.__cause__ is None
+    assert any(item["loc"] == (field_name,) for item in err.errors())
+    for rendered in (str(err), repr(err), repr(err.errors()), err.json()):
+        assert marker not in rendered
+        assert malformed_url not in rendered
+    assert "invalid URL" in str(err)

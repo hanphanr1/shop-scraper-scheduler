@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from collections.abc import Iterable
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -31,9 +31,22 @@ def require_loopback_bind(host: str, allow_container: bool = False) -> str:
     )
 
 
+def _safe_urlparse(url: str) -> ParseResult:
+    """Parse a URL without leaking raw authority/credentials if urllib raises ValueError."""
+    try:
+        parsed = urlparse(url)
+        _ = parsed.hostname
+        _ = parsed.username
+        _ = parsed.password
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("invalid URL") from None
+    return parsed
+
+
 def require_no_url_userinfo(url: str) -> str:
     """Reject URLs containing embedded userinfo credentials without echoing the URL."""
-    parsed = urlparse(url)
+    parsed = _safe_urlparse(url)
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise ValueError("URL must not contain embedded credentials")
     return url
@@ -41,8 +54,9 @@ def require_no_url_userinfo(url: str) -> str:
 
 def require_allowed_host(url: str, allowed: Iterable[str]) -> str:
     """Ensure url is an http(s) URL without userinfo whose host is in allowed."""
-    require_no_url_userinfo(url)
-    parsed = urlparse(url)
+    parsed = _safe_urlparse(url)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("URL must not contain embedded credentials")
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"} or not host:
         raise ValueError("URL must be an http(s) URL with a valid host")

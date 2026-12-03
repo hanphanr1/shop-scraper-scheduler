@@ -45,8 +45,8 @@ def _parse_alert_kinds(value: Any) -> tuple[ChangeKind, ...]:
     for item in raw_items:
         try:
             kind = ChangeKind(item)
-        except ValueError as exc:
-            raise ValueError("invalid alert_kinds entry") from exc
+        except ValueError:
+            raise ValueError("invalid alert_kinds entry") from None
         if kind not in ALERTABLE_NON_PRICE_KINDS:
             raise ValueError(
                 f"alert_kinds does not accept {kind.value!r}; "
@@ -69,7 +69,7 @@ def _check_url_host_allowed(url: str, allowed_hosts: tuple[str, ...], field_labe
     try:
         require_allowed_host(url, allowed_hosts)
     except ValueError as exc:
-        raise ValueError(f"{field_label}: {exc}") from exc
+        raise ValueError(f"{field_label}: {exc}") from None
 
 
 class ShopConfig(BaseSettings):

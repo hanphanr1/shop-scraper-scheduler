@@ -133,3 +133,9 @@ def test_require_allowed_host() -> None:
     with pytest.raises(ValueError) as cred_exc:
         require_allowed_host("http://user:synth-net-pass@127.0.0.1:8611/", ("127.0.0.1",))
     assert "synth-net-pass" not in str(cred_exc.value)
+
+    malformed_url = "http://user:synthetic-marker@127.0.0.1" + "\uff0f" + "path"
+    with pytest.raises(ValueError, match="^invalid URL$") as malformed_exc:
+        require_allowed_host(malformed_url, ("127.0.0.1",))
+    assert malformed_exc.value.__cause__ is None
+    assert "synthetic-marker" not in str(malformed_exc.value)
