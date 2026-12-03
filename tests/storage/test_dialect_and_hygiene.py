@@ -100,7 +100,7 @@ def test_storage_modules_contain_no_raw_sql_text_calls() -> None:
     "bad_dsn",
     [
         "sqlite:///data/shop.db",
-        "http://user:dsn_secret_marker@127.0.0.1\uff0fpath",
+        "http://user:dsn_secret_marker@127.0.0.1" + "\uff0fpath",
         "postgresql+psycopg://user:dsn_secret_marker@127.0.0.1:badport/db",
     ],
 )
