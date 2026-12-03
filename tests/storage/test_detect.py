@@ -586,3 +586,41 @@ def test_detect_changes_out_of_order_before_later_removal_stays_inactive(
     assert p1.active is False
     p2 = session.get(Product, "P0002")
     assert p2 is not None and p2.active is True
+
+
+def test_detect_changes_complete_rerun_with_zero_new_inserts_still_removes_delisted(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    day0 = date(2026, 1, 1)
+    day1 = date(2026, 1, 2)
+
+    seed_day(
+        session,
+        day0,
+        [make_record("P0001", price_minor=1000), make_record("P0002", price_minor=2000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    # Partial run on day1 sees P0001 only (no removal yet).
+    seed_day(
+        session,
+        day1,
+        [make_record("P0001", price_minor=1000)],
+        complete=False,
+        clock=fixed_clock,
+    )
+    # Complete re-run on day1 also sees P0001 only -> zero new observations, but P0002 is removed.
+    _, stats_full, full_changes = seed_day(
+        session,
+        day1,
+        [make_record("P0001", price_minor=1000)],
+        complete=True,
+        clock=fixed_clock,
+    )
+    assert stats_full.inserted_ids == ()
+    assert [(c.product_id, c.kind) for c in full_changes] == [
+        ("P0002", ChangeKind.REMOVED_PRODUCT.value)
+    ]
+    p2 = session.get(Product, "P0002")
+    assert p2 is not None and p2.active is False
