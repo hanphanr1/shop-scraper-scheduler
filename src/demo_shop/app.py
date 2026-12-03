@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 import random
 import re
 import time
@@ -13,12 +14,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
+import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from demo_shop.faults import FaultPlan, missing_price_product_id
 from demo_shop.market import MarketClock, ShopProduct, market_date, snapshot
 from shop_scraper.config import ShopConfig
+from shop_scraper.netguard import require_loopback_bind
 from shop_scraper.schemas import PRODUCT_ID_PATTERN
 
 MAX_PAGE_LIMIT: Final[int] = 50
@@ -28,6 +31,53 @@ MAX_CURSOR_LENGTH: Final[int] = 256
 _ASCII_UINT_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]+\Z")
 _CURSOR_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]{1,256}\Z")
 _PRODUCT_ID_RE: Final[re.Pattern[str]] = re.compile(PRODUCT_ID_PATTERN)
+
+_ROBOTS_TXT: Final[str] = "User-agent: *\nAllow: /\nCrawl-delay: 1\n"
+
+_SHELL_HTML: Final[str] = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Shop Catalogue</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="site-brand" href="/" id="home-link">Demo Shop</a>
+      <p class="site-subtitle">Self-hosted dynamic catalogue</p>
+    </div>
+  </header>
+  <main id="catalogue" class="catalogue-shell" aria-live="polite">
+    <section id="catalogue-view" class="catalogue-view">
+      <div id="product-grid" class="product-grid"></div>
+      <div id="list-status" class="list-status">
+        <div id="list-error" class="list-error" hidden>
+          <p class="list-error-text">Unable to load catalogue items.</p>
+          <button type="button" id="list-retry" class="btn">Retry</button>
+        </div>
+        <button type="button" id="load-more" class="btn" hidden>Load more</button>
+        <div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
+      </div>
+    </section>
+    <section id="detail-view" class="detail-view" hidden></section>
+  </main>
+</body>
+</html>
+"""
+
+
+def _env_allow_container_bind() -> bool:
+    raw = os.environ.get("SCRAPER_ALLOW_CONTAINER_BIND", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def validate_bind_host(host: str, *, allow_container: bool | None = None) -> str:
+    """Validate that the shop bind host is loopback unless container binding is allowed."""
+    allowed = _env_allow_container_bind() if allow_container is None else allow_container
+    return require_loopback_bind(host, allow_container=allowed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,11 +209,13 @@ def _order_products(
 def create_app(
     config: ShopConfig | None = None,
     *,
+    allow_container: bool | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> FastAPI:
     """Create the self-hosted demo shop FastAPI application."""
     cfg = config if config is not None else ShopConfig()
+    validate_bind_host(cfg.host, allow_container=allow_container)
     app = FastAPI(title="Demo Shop", docs_url=None, redoc_url=None, openapi_url=None)
 
     market = MarketClock(
@@ -176,6 +228,26 @@ def create_app(
     app.state.config = cfg
     app.state.market = market
     app.state.faults = faults
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        return HTMLResponse(content=_SHELL_HTML, status_code=200)
+
+    @app.get("/product/{product_id}", response_class=HTMLResponse)
+    def product_page(product_id: str) -> HTMLResponse:
+        _ = product_id
+        return HTMLResponse(content=_SHELL_HTML, status_code=200)
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def robots_txt() -> PlainTextResponse:
+        return PlainTextResponse(content=_ROBOTS_TXT, status_code=200)
+
+    @app.get("/healthz")
+    def healthz() -> JSONResponse:
+        return JSONResponse(
+            status_code=200,
+            content={"status": "ok", "market_day": market.current_day()},
+        )
 
     @app.get("/api/products")
     def list_products(request: Request) -> JSONResponse:
@@ -257,3 +329,15 @@ def create_app(
         return JSONResponse(status_code=200, content=body)
 
     return app
+
+
+def run_shop(
+    config: ShopConfig | None = None,
+    *,
+    allow_container: bool | None = None,
+) -> None:
+    """Run the demo shop with uvicorn after enforcing the loopback bind guard."""
+    cfg = config if config is not None else ShopConfig()
+    safe_host = validate_bind_host(cfg.host, allow_container=allow_container)
+    app = create_app(cfg, allow_container=allow_container)
+    uvicorn.run(app, host=safe_host, port=cfg.port, log_level="info")
