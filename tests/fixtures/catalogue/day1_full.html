@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Shop Catalogue</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="site-brand" href="/" id="home-link">Demo Shop</a>
+      <p class="site-subtitle">Self-hosted dynamic catalogue</p>
+    </div>
+  </header>
+  <main id="catalogue" class="catalogue-shell" data-market-date="2026-01-02" aria-live="polite">
+    <section id="catalogue-view" class="catalogue-view">
+      <div id="product-grid" class="product-grid">
+      <article class="product-card" data-product-id="P0001">
+        <h2 class="product-title"><a href="/product/P0001">Trailhead Copper Beanie</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€15.92</p>
+        <p class="product-stock stock-low_stock">Only 3 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0003">
+        <h2 class="product-title"><a href="/product/P0003">Prairie Cork Compass</a></h2>
+        <p class="product-brand">Copperleaf Co.</p>
+        <p class="product-price">€75.56</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0004">
+        <h2 class="product-title"><a href="/product/P0004">Meadow Canvas Bottle</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€94.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0005">
+        <h2 class="product-title"><a href="/product/P0005">Prairie Birch Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€82.15</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0006">
+        <h2 class="product-title"><a href="/product/P0006">Driftwood Merino Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€60.69</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0008">
+        <h2 class="product-title"><a href="/product/P0008">Timber Felt Blanket</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€130.08</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0009">
+        <h2 class="product-title"><a href="/product/P0009">Brookside Ceramic Tote</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€77.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0010">
+        <h2 class="product-title"><a href="/product/P0010">Hearth Birch Tripod</a></h2>
+        <p class="product-brand">Cinderpeak Goods</p>
+        <p class="product-price">€559.93</p>
+        <p class="product-stock stock-low_stock">Only 3 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0011">
+        <h2 class="product-title"><a href="/product/P0011">Field Cotton Hammock</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€23.09</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0012">
+        <h2 class="product-title"><a href="/product/P0012">Highland Linen Tote</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€396.36</p>
+        <p class="product-stock stock-low_stock">Only 2 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0013">
+        <h2 class="product-title"><a href="/product/P0013">Brookside Cedar Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€21.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0015">
+        <h2 class="product-title"><a href="/product/P0015">Timber Birch Lantern</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€294.99</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0016">
+        <h2 class="product-title"><a href="/product/P0016">Ridge Fleece Beanie</a></h2>
+        <p class="product-brand">Stoneharbor Works</p>
+        <p class="product-price">€1,316.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0017">
+        <h2 class="product-title"><a href="/product/P0017">Field Linen Lantern</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€43.89</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0018">
+        <h2 class="product-title"><a href="/product/P0018">Harbor Cork Tumbler</a></h2>
+        <p class="product-brand">Mistvale Outfitters</p>
+        <p class="product-price">€57.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0019">
+        <h2 class="product-title"><a href="/product/P0019">Alpine Cedar Bottle</a></h2>
+        <p class="product-brand">Frostbrook Field</p>
+        <p class="product-price">€97.00</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0020">
+        <h2 class="product-title"><a href="/product/P0020">Solace Felt Lantern</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€79.49</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0021">
+        <h2 class="product-title"><a href="/product/P0021">Field Bamboo Thermos</a></h2>
+        <p class="product-brand">Stoneharbor Works</p>
+        <p class="product-price">€66.90</p>
+        <p class="product-stock stock-low_stock">Only 5 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0022">
+        <h2 class="product-title"><a href="/product/P0022">Overland Merino Backpack</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€496.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0024">
+        <h2 class="product-title"><a href="/product/P0024">Prairie Merino Hammock</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€203.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0025">
+        <h2 class="product-title"><a href="/product/P0025">Overland Merino Tripod</a></h2>
+        <p class="product-brand">Copperleaf Co.</p>
+        <p class="product-price">€57.99</p>
+        <p class="product-stock stock-low_stock">Only 1 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0027">
+        <h2 class="product-title"><a href="/product/P0027">Campfire Merino Jacket</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€94.99</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0028">
+        <h2 class="product-title"><a href="/product/P0028">Highland Merino Compass</a></h2>
+        <p class="product-brand">Stoneharbor Works</p>
+        <p class="product-price">€92.02</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0029">
+        <h2 class="product-title"><a href="/product/P0029">Field Stoneware Lantern</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€415.49</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0030">
+        <h2 class="product-title"><a href="/product/P0030">Coastal Canvas Beanie</a></h2>
+        <p class="product-brand">Pinehollow Makers</p>
+        <p class="product-price">€59.49</p>
+        <p class="product-stock stock-low_stock">Only 5 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0031">
+        <h2 class="product-title"><a href="/product/P0031">Brookside Cotton Gloves</a></h2>
+        <p class="product-brand">Stoneharbor Works</p>
+        <p class="product-price">€82.49</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0032">
+        <h2 class="product-title"><a href="/product/P0032">Canyon Ceramic Compass</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€98.95</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0033">
+        <h2 class="product-title"><a href="/product/P0033">Canyon Cedar Thermos</a></h2>
+        <p class="product-brand">Copperleaf Co.</p>
+        <p class="product-price">€265.99</p>
+        <p class="product-stock stock-low_stock">Only 3 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0034">
+        <h2 class="product-title"><a href="/product/P0034">Overland Ceramic Kettle</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€470.95</p>
+        <p class="product-stock stock-low_stock">Only 2 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0035">
+        <h2 class="product-title"><a href="/product/P0035">Campfire Fleece Blanket</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€1,631.75</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0036">
+        <h2 class="product-title"><a href="/product/P0036">Prairie Stoneware Tote</a></h2>
+        <p class="product-brand">Frostbrook Field</p>
+        <p class="product-price">€247.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0037">
+        <h2 class="product-title"><a href="/product/P0037">Solace Ceramic Tumbler</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€31.37</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0038">
+        <h2 class="product-title"><a href="/product/P0038">Valley Stoneware Backpack</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€81.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0039">
+        <h2 class="product-title"><a href="/product/P0039">Meadow Steel Pouch</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€25.84</p>
+        <p class="product-stock stock-low_stock">Only 5 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0041">
+        <h2 class="product-title"><a href="/product/P0041">Meadow Linen Flask</a></h2>
+        <p class="product-brand">Cinderpeak Goods</p>
+        <p class="product-price">€70.43</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0042">
+        <h2 class="product-title"><a href="/product/P0042">Field Wool Mug</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€1,333.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0044">
+        <h2 class="product-title"><a href="/product/P0044">Campfire Ceramic Tripod</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€66.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0045">
+        <h2 class="product-title"><a href="/product/P0045">Campfire Canvas Hammock</a></h2>
+        <p class="product-brand">Cinderpeak Goods</p>
+        <p class="product-price">€67.99</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0046">
+        <h2 class="product-title"><a href="/product/P0046">Solace Birch Bowl</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€134.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0047">
+        <h2 class="product-title"><a href="/product/P0047">Coastal Cedar Hatchet</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€209.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0048">
+        <h2 class="product-title"><a href="/product/P0048">Highland Steel Tote</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€37.00</p>
+        <p class="product-stock stock-low_stock">Only 1 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0049">
+        <h2 class="product-title"><a href="/product/P0049">Field Steel Flask</a></h2>
+        <p class="product-brand">Mistvale Outfitters</p>
+        <p class="product-price">€362.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0050">
+        <h2 class="product-title"><a href="/product/P0050">Trailhead Fleece Hammock</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€1,139.49</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0051">
+        <h2 class="product-title"><a href="/product/P0051">Trailhead Fleece Jacket</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€1,115.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0053">
+        <h2 class="product-title"><a href="/product/P0053">Driftwood Cork Backpack</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€71.27</p>
+        <p class="product-stock stock-low_stock">Only 5 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0054">
+        <h2 class="product-title"><a href="/product/P0054">Brookside Cotton Hammock</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€1,572.49</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0055">
+        <h2 class="product-title"><a href="/product/P0055">Summit Bamboo Hammock</a></h2>
+        <p class="product-brand">Stoneharbor Works</p>
+        <p class="product-price">€148.99</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0056">
+        <h2 class="product-title"><a href="/product/P0056">Meadow Cork Hammock</a></h2>
+        <p class="product-brand">Bramblewood Supply</p>
+        <p class="product-price">€1,225.99</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0057">
+        <h2 class="product-title"><a href="/product/P0057">Solace Cork Flask</a></h2>
+        <p class="product-brand">Copperleaf Co.</p>
+        <p class="product-price">€371.46</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0058">
+        <h2 class="product-title"><a href="/product/P0058">Alpine Felt Flask</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€45.95</p>
+        <p class="product-stock stock-low_stock">Only 1 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0059">
+        <h2 class="product-title"><a href="/product/P0059">Solace Stoneware Beanie</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€61.90</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0060">
+        <h2 class="product-title"><a href="/product/P0060">Alpine Steel Flask</a></h2>
+        <p class="product-brand">Sunridge Workshop</p>
+        <p class="product-price">€1,754.95</p>
+        <p class="product-stock stock-low_stock">Only 1 left</p>
+      </article>
+      </div>
+      <div id="list-status" class="list-status">
+        <div id="list-error" class="list-error" hidden>
+          <p class="list-error-text">Unable to load catalogue items.</p>
+          <button type="button" id="list-retry" class="btn">Retry</button>
+        </div>
+        <button type="button" id="load-more" class="btn" hidden>Load more</button>
+        <div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
+        <p id="end-of-list" class="end-of-list" data-total="52">Showing all 52 products</p>
+      </div>
+    </section>
+    <section id="detail-view" class="detail-view" hidden></section>
+  </main>
+</body>
+</html>

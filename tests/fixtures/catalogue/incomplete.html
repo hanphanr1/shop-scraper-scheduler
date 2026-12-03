@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Shop Catalogue</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="site-brand" href="/" id="home-link">Demo Shop</a>
+      <p class="site-subtitle">Self-hosted dynamic catalogue</p>
+    </div>
+  </header>
+  <main id="catalogue" class="catalogue-shell" data-market-date="2026-01-01" aria-live="polite">
+    <section id="catalogue-view" class="catalogue-view">
+      <div id="product-grid" class="product-grid">
+      <article class="product-card" data-product-id="P0001">
+        <h2 class="product-title"><a href="/product/P0001">Trailhead Copper Beanie</a></h2>
+        <p class="product-brand">Northwind Gear</p>
+        <p class="product-price">€18.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0002">
+        <h2 class="product-title"><a href="/product/P0002">Hearth Ceramic Lantern</a></h2>
+        <p class="product-brand">Cinderpeak Goods</p>
+        <p class="product-price">€47.99</p>
+        <p class="product-stock stock-low_stock">Only 3 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0003">
+        <h2 class="product-title"><a href="/product/P0003">Prairie Cork Compass</a></h2>
+        <p class="product-brand">Copperleaf Co.</p>
+        <p class="product-price">€91.99</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0004">
+        <h2 class="product-title"><a href="/product/P0004">Meadow Canvas Bottle</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€94.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0005">
+        <h2 class="product-title"><a href="/product/P0005">Prairie Birch Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€70.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0006">
+        <h2 class="product-title"><a href="/product/P0006">Driftwood Merino Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€64.90</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0008">
+        <h2 class="product-title"><a href="/product/P0008">Timber Felt Blanket</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€142.99</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0009">
+        <h2 class="product-title"><a href="/product/P0009">Brookside Ceramic Tote</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€77.00</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0010">
+        <h2 class="product-title"><a href="/product/P0010">Hearth Birch Tripod</a></h2>
+        <p class="product-brand">Cinderpeak Goods</p>
+        <p class="product-price">€476.90</p>
+        <p class="product-stock stock-low_stock">Only 4 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0011">
+        <h2 class="product-title"><a href="/product/P0011">Field Cotton Hammock</a></h2>
+        <p class="product-brand">Bluefern Supply</p>
+        <p class="product-price">€25.90</p>
+        <p class="product-stock stock-out_of_stock">Out of stock</p>
+      </article>
+      <article class="product-card" data-product-id="P0012">
+        <h2 class="product-title"><a href="/product/P0012">Highland Linen Tote</a></h2>
+        <p class="product-brand">Alderbrook Craft</p>
+        <p class="product-price">€456.95</p>
+        <p class="product-stock stock-low_stock">Only 2 left</p>
+      </article>
+      <article class="product-card" data-product-id="P0013">
+        <h2 class="product-title"><a href="/product/P0013">Brookside Cedar Apron</a></h2>
+        <p class="product-brand">Silvercreek Studio</p>
+        <p class="product-price">€21.95</p>
+        <p class="product-stock stock-in_stock">In stock</p>
+      </article>
+      </div>
+      <div id="list-status" class="list-status">
+        <div id="list-error" class="list-error" hidden>
+          <p class="list-error-text">Unable to load catalogue items.</p>
+          <button type="button" id="list-retry" class="btn">Retry</button>
+        </div>
+        <button type="button" id="load-more" class="btn">Load more</button>
+        <div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
+      </div>
+    </section>
+    <section id="detail-view" class="detail-view" hidden></section>
+  </main>
+</body>
+</html>
