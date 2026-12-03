@@ -1,3 +1,3 @@
 # shop-scraper-scheduler
 
-Work in progress.
+Polite, permission-based scheduled web data extraction pipeline for a self-hosted demo shop (JavaScript-heavy / dynamic sites).
