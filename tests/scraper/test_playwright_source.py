@@ -1,0 +1,342 @@
+"""Unit tests for PlaywrightSource loop decisions and same-origin route guard (no browser)."""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+import pytest
+
+from shop_scraper.config import Settings
+from shop_scraper.scraper._url import extract_origin
+from shop_scraper.scraper.playwright_source import (
+    PlaywrightSource,
+    drive_catalogue_pass,
+    is_same_origin_request,
+)
+from shop_scraper.scraper.source import PageFetchError
+
+TARGET_URL = "http://127.0.0.1:8611/"
+
+
+class FakeClock:
+    """Manual monotonic clock advanced by fake sleep calls."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = start
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += max(0.0, seconds)
+
+
+@dataclass
+class FakePage:
+    """Deterministic fake CataloguePage for testing scroll, load-more, retry, and stall rules."""
+
+    cards: int = 0
+    end_marker: bool = False
+    error_visible: bool = False
+    load_more_visible: bool = False
+    http_status: int | None = 200
+    html: str = "<html></html>"
+    url: str = TARGET_URL
+    on_scroll_pages: list[tuple[int, bool, bool, bool]] = field(default_factory=list)
+    on_load_more_pages: list[tuple[int, bool, bool, bool]] = field(default_factory=list)
+    on_retry_pages: list[tuple[int, bool, bool, bool]] = field(default_factory=list)
+    goto_error: Exception | None = None
+
+    scroll_calls: int = 0
+    load_more_calls: int = 0
+    retry_calls: int = 0
+
+    def goto(self, url: str, timeout_ms: int) -> int | None:
+        _ = timeout_ms
+        if self.goto_error is not None:
+            raise self.goto_error
+        self.url = url
+        return self.http_status
+
+    def has_end_marker(self) -> bool:
+        return self.end_marker
+
+    def card_count(self) -> int:
+        return self.cards
+
+    def is_error_visible(self) -> bool:
+        return self.error_visible
+
+    def is_load_more_visible(self) -> bool:
+        return self.load_more_visible
+
+    def _apply(self, state: tuple[int, bool, bool, bool]) -> None:
+        self.cards, self.end_marker, self.error_visible, self.load_more_visible = state
+
+    def scroll_last_card_into_view(self, timeout_ms: int) -> None:
+        _ = timeout_ms
+        self.scroll_calls += 1
+        if self.on_scroll_pages:
+            self._apply(self.on_scroll_pages.pop(0))
+
+    def click_load_more(self, timeout_ms: int) -> None:
+        _ = timeout_ms
+        self.load_more_calls += 1
+        if self.on_load_more_pages:
+            self._apply(self.on_load_more_pages.pop(0))
+
+    def click_retry(self, timeout_ms: int) -> None:
+        _ = timeout_ms
+        self.retry_calls += 1
+        if self.on_retry_pages:
+            self._apply(self.on_retry_pages.pop(0))
+
+    def content(self) -> str:
+        return self.html
+
+    def current_url(self) -> str:
+        return self.url
+
+
+def _settings(**overrides: object) -> Settings:
+    defaults: dict[str, object] = {
+        "target_url": TARGET_URL,
+        "scroll_pause_ms": 100,
+        "element_timeout_seconds": 1.0,
+        "nav_timeout_seconds": 5.0,
+        "pass_timeout_seconds": 10.0,
+        "inpage_retries": 3,
+        "backoff_base_seconds": 0.1,
+        "backoff_cap_seconds": 1.0,
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)  # type: ignore[arg-type]
+
+
+def test_drive_pass_scroll_to_end_marker() -> None:
+    clock = FakeClock()
+    page = FakePage(
+        cards=12,
+        load_more_visible=True,
+        on_scroll_pages=[
+            (24, False, False, True),
+            (36, True, False, False),
+        ],
+        html="<main id='catalogue'>ok</main>",
+    )
+
+    rendered = drive_catalogue_pass(
+        page,
+        TARGET_URL,
+        _settings(),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        rng=random.Random(1),
+    )
+
+    assert rendered.html == "<main id='catalogue'>ok</main>"
+    assert rendered.in_page_retries == 0
+    assert page.scroll_calls == 2
+    assert page.load_more_calls == 0
+    assert page.retry_calls == 0
+
+
+def test_drive_pass_falls_back_to_load_more_when_scroll_does_not_grow() -> None:
+    clock = FakeClock()
+    page = FakePage(
+        cards=12,
+        load_more_visible=True,
+        on_load_more_pages=[
+            (24, False, False, True),
+            (36, True, False, False),
+        ],
+    )
+
+    rendered = drive_catalogue_pass(
+        page,
+        TARGET_URL,
+        _settings(),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        rng=random.Random(2),
+    )
+
+    assert rendered.in_page_retries == 0
+    assert page.load_more_calls == 2
+    assert page.cards == 36
+    assert page.end_marker is True
+
+
+def test_drive_pass_retries_in_page_errors_up_to_limit() -> None:
+    clock = FakeClock()
+    page = FakePage(
+        cards=0,
+        error_visible=True,
+        on_retry_pages=[
+            (0, False, True, False),
+            (12, False, False, True),
+        ],
+        on_scroll_pages=[
+            (24, True, False, False),
+        ],
+    )
+
+    rendered = drive_catalogue_pass(
+        page,
+        TARGET_URL,
+        _settings(inpage_retries=3),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        rng=random.Random(3),
+    )
+
+    assert rendered.in_page_retries == 2
+    assert page.retry_calls == 2
+    assert page.end_marker is True
+
+
+def test_drive_pass_raises_when_errors_exhaust_before_any_card() -> None:
+    clock = FakeClock()
+    page = FakePage(
+        cards=0,
+        error_visible=True,
+        on_retry_pages=[
+            (0, False, True, False),
+            (0, False, True, False),
+        ],
+    )
+
+    with pytest.raises(PageFetchError) as exc_info:
+        drive_catalogue_pass(
+            page,
+            TARGET_URL,
+            _settings(inpage_retries=2),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            rng=random.Random(4),
+        )
+
+    assert exc_info.value.code == "inpage_retries_exhausted"
+    assert page.retry_calls == 2
+
+
+def test_drive_pass_stops_on_stall_and_returns_partial_html_when_cards_exist() -> None:
+    clock = FakeClock()
+    page = FakePage(cards=12, load_more_visible=False, html="<partial/>")
+
+    rendered = drive_catalogue_pass(
+        page,
+        TARGET_URL,
+        _settings(element_timeout_seconds=0.5, scroll_pause_ms=100),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        rng=random.Random(5),
+    )
+
+    assert rendered.html == "<partial/>"
+    assert clock.now >= 0.5
+    assert clock.now < 2.0
+
+
+def test_drive_pass_stops_when_pass_budget_is_spent() -> None:
+    clock = FakeClock()
+    page = FakePage(cards=12, load_more_visible=False, html="<budget/>")
+
+    rendered = drive_catalogue_pass(
+        page,
+        TARGET_URL,
+        _settings(element_timeout_seconds=10.0, pass_timeout_seconds=0.35, scroll_pause_ms=100),
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        rng=random.Random(6),
+    )
+
+    assert rendered.html == "<budget/>"
+    assert clock.now >= 0.35
+    assert clock.now <= 0.5
+
+
+def test_drive_pass_raises_on_http_error_and_initial_timeout() -> None:
+    clock = FakeClock()
+    http_err_page = FakePage(http_status=503)
+    with pytest.raises(PageFetchError) as http_exc:
+        drive_catalogue_pass(
+            http_err_page,
+            TARGET_URL,
+            _settings(),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            rng=random.Random(7),
+        )
+    assert http_exc.value.code == "http_503"
+
+    empty_page = FakePage(cards=0, error_visible=False, end_marker=False)
+    with pytest.raises(PageFetchError) as timeout_exc:
+        drive_catalogue_pass(
+            empty_page,
+            TARGET_URL,
+            _settings(element_timeout_seconds=0.2, scroll_pause_ms=50),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            rng=random.Random(8),
+        )
+    assert timeout_exc.value.code == "initial_timeout"
+
+
+@pytest.mark.parametrize(
+    ("request_url", "expected"),
+    [
+        ("http://127.0.0.1:8611/", True),
+        ("http://127.0.0.1:8611/api/products?cursor=abc", True),
+        ("http://127.0.0.1:8611/static/app.js", True),
+        ("http://127.0.0.1:8612/api/products", False),
+        ("https://127.0.0.1:8611/", False),
+        ("http://localhost:8611/", False),
+        ("https://other.test/script.js", False),
+        ("http://user:marker@127.0.0.1:8611/", False),
+        ("http://user:marker@127.0.0.1\uff0fpath", False),
+        ("data:text/plain,hello", False),
+    ],
+)
+def test_same_origin_request_guard(request_url: str, expected: bool) -> None:
+    allowed_origin = extract_origin(TARGET_URL)
+    assert is_same_origin_request(request_url, allowed_origin) is expected
+
+
+def test_playwright_source_requires_context_and_redacts_repr() -> None:
+    source = PlaywrightSource(_settings(), sleep=lambda _s: None)
+    assert "PlaywrightSource(" in repr(source)
+    with pytest.raises(RuntimeError, match="context manager"):
+        source.fetch(TARGET_URL)
+
+
+def test_drive_pass_rejects_malformed_and_userinfo_url_before_goto() -> None:
+    marker = "SECRET_PW_MARKER_731"
+    clock = FakeClock()
+    page = FakePage()
+
+    with pytest.raises(ValueError, match="^invalid URL$") as exc_info:
+        drive_catalogue_pass(
+            page,
+            f"http://user:{marker}@127.0.0.1\uff0fpath",
+            _settings(),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            rng=random.Random(10),
+        )
+    assert marker not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+    with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
+        drive_catalogue_pass(
+            page,
+            f"http://user:{marker}@127.0.0.1:8611/",
+            _settings(),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            rng=random.Random(10),
+        )
+    assert marker not in str(cred_exc.value)
