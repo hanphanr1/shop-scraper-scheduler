@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
 from mock_chat.app import create_app, run_server
@@ -142,6 +143,12 @@ def test_token_check_uses_constant_time_compare(monkeypatch: pytest.MonkeyPatch)
     )
     assert resp_ok.status_code == 200
     assert len(calls) == 2
+
+    assert client.get(f"/bot{TEST_TOKEN}/getMe").status_code == 200
+    assert len(calls) == 3
+
+    assert client.get(f"/bot{TEST_TOKEN}/messages").status_code == 200
+    assert len(calls) == 4
 
 
 @pytest.mark.parametrize(
@@ -484,3 +491,136 @@ def test_run_server_enforces_loopback_bind_and_disables_access_log(
     run_server(TEST_TOKEN, host="0.0.0.0", port=18612, allow_container=True)
     assert captured["kwargs"]["host"] == "0.0.0.0"
     assert captured["kwargs"]["access_log"] is False
+
+
+def test_responses_and_app_repr_never_leak_tokens_or_request_secrets() -> None:
+    valid_token = "123456:synth-valid-token-9911"
+    wrong_token = "654321:synth-wrong-token-2288"
+    header_secret = "synth-header-secret-7733"
+    body_secret = "synth-body-secret-4466"
+    all_secrets = (valid_token, wrong_token, header_secret, body_secret)
+
+    app = create_app(valid_token)
+    assert valid_token not in repr(app)
+    assert valid_token not in str(app)
+    assert valid_token not in repr(app.state._state)
+
+    client = TestClient(app)
+    secret_headers = {
+        "Authorization": f"Bearer {header_secret}",
+        "X-Request-Secret": header_secret,
+        "Content-Type": f"application/json; marker={header_secret}",
+    }
+
+    error_responses = [
+        client.post(
+            f"/bot{valid_token}/sendMessage",
+            content=f"{{invalid {body_secret}".encode(),
+            headers=secret_headers,
+        ),
+        client.post(
+            f"/bot{valid_token}/sendMessage",
+            json={"chat_id": [body_secret], "text": "hello"},
+            headers=secret_headers,
+        ),
+        client.post(
+            f"/bot{valid_token}/sendMessage",
+            json={"chat_id": "room-1", "text": body_secret + ("x" * 4097)},
+            headers=secret_headers,
+        ),
+        client.post(
+            f"/bot{wrong_token}/sendMessage",
+            json={"chat_id": "room-1", "text": body_secret},
+            headers=secret_headers,
+        ),
+        client.get(f"/bot{wrong_token}/getMe", headers=secret_headers),
+        client.get(f"/bot{wrong_token}/messages", headers=secret_headers),
+        client.get(f"/bot{valid_token}/sendMessage", headers=secret_headers),
+        client.get(f"/bot{valid_token}/unknown-route", headers=secret_headers),
+    ]
+
+    app.state.fail_plan.extend([503, 500, 429])
+    for _ in range(3):
+        error_responses.append(
+            client.post(
+                f"/bot{valid_token}/sendMessage",
+                json={"chat_id": "room-1", "text": body_secret},
+                headers=secret_headers,
+            )
+        )
+
+    for resp in error_responses:
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["error_code"] == resp.status_code
+        raw_headers = repr(dict(resp.headers))
+        for secret in all_secrets:
+            assert secret not in resp.text
+            assert secret not in raw_headers
+
+    ok_responses = [
+        client.post(
+            f"/bot{valid_token}/sendMessage",
+            json={"chat_id": "room-1", "text": "clean alert"},
+            headers=secret_headers,
+        ),
+        client.get(f"/bot{valid_token}/getMe", headers=secret_headers),
+        client.get(f"/bot{valid_token}/messages", headers=secret_headers),
+        client.get("/healthz", headers=secret_headers),
+    ]
+    for resp in ok_responses:
+        assert resp.status_code == 200
+        raw_headers = repr(dict(resp.headers))
+        for secret in (valid_token, wrong_token, header_secret):
+            assert secret not in resp.text
+            assert secret not in raw_headers
+    assert valid_token not in repr(app.state.messages)
+
+
+def test_validation_exception_handler_strips_raw_input_secrets() -> None:
+    app = create_app(TEST_TOKEN)
+    assert RequestValidationError in app.exception_handlers
+
+    raw_secret = "synth-validation-input-secret-5544"
+    exc = RequestValidationError(
+        errors=[
+            {
+                "loc": ("header", "x-token"),
+                "msg": f"bad value {raw_secret}",
+                "type": "value_error",
+                "input": raw_secret,
+            }
+        ]
+    )
+    handler = app.exception_handlers[RequestValidationError]
+    response = handler(None, exc)  # type: ignore[arg-type]
+    assert response.status_code == 400
+    assert raw_secret not in response.body.decode("utf-8")
+    assert response.body == b'{"ok":false,"error_code":400,"description":"Bad Request"}'
+
+    unexpected_handler = app.exception_handlers[Exception]
+    err_response = unexpected_handler(None, RuntimeError(f"boom {raw_secret}"))  # type: ignore[arg-type]
+    assert err_response.status_code == 500
+    assert raw_secret not in err_response.body.decode("utf-8")
+    assert (
+        err_response.body == b'{"ok":false,"error_code":500,"description":"Internal Server Error"}'
+    )
+
+
+def test_configured_logging_redacts_exception_traceback_with_bot_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "123456:synth-exc-token-332211"
+    configure_logging("INFO")
+    logger = logging.getLogger("mock_chat.test_exc")
+
+    with caplog.at_level(logging.ERROR):
+        try:
+            raise RuntimeError(
+                f"failure calling http://127.0.0.1:8612/bot{secret_token}/sendMessage"
+            )
+        except RuntimeError:
+            logger.exception("mock chat client error")
+
+    assert secret_token not in caplog.text
+    assert "/bot[REDACTED]/sendMessage" in caplog.text

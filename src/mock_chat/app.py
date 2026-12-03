@@ -12,7 +12,9 @@ from typing import Any, Final
 
 import uvicorn
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from shop_scraper.clock import Clock, SystemClock
 from shop_scraper.netguard import require_loopback_bind
@@ -139,6 +141,20 @@ def create_app(
     app.state.messages = []
     app.state.fail_plan = deque()
     app.state.retry_after = retry_after
+
+    def _handle_validation_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return _bad_request_response("Bad Request")
+
+    def _handle_http_exception(_request: Request, exc: Exception) -> JSONResponse:
+        status_code = exc.status_code if isinstance(exc, StarletteHTTPException) else 500
+        return _error_response(status_code, _status_description(status_code))
+
+    def _handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return _error_response(500, "Internal Server Error")
+
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
+    app.add_exception_handler(Exception, _handle_unexpected_error)
 
     @app.post("/bot{bot_token}/sendMessage")
     def send_message(
