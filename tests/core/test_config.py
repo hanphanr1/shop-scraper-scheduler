@@ -202,3 +202,14 @@ def test_validation_error_never_leaks_token_or_credential_url(
     rendered_url_err = str(url_exc_info.value)
     assert url_secret not in rendered_url_err
     assert synthetic_token not in rendered_url_err
+
+
+def test_database_url_excluded_from_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_scraper_env(monkeypatch)
+    db_password = "synth-db-password-551199"
+    dsn = f"postgresql+psycopg://scraper:{db_password}@127.0.0.1:5432/shop_scraper"
+    s = Settings(database_url=dsn)
+    assert s.database_url == dsn
+    assert db_password not in repr(s)
+    assert db_password not in str(s)
+    assert "database_url" not in repr(s)

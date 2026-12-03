@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     )
 
     # Storage and paths
-    database_url: str = "sqlite:///data/shop_scraper.db"
+    database_url: str = Field(default="sqlite:///data/shop_scraper.db", repr=False)
     data_dir: Path = Path("data")
     export_dir: Path = Path("exports")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
