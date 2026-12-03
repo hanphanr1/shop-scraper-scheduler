@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
-from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from shop_scraper.netguard import require_allowed_host
 from shop_scraper.schemas import ChangeKind
 
 ALERTABLE_NON_PRICE_KINDS: Final[frozenset[ChangeKind]] = frozenset(
@@ -64,14 +64,10 @@ def _blank_to_none(value: Any) -> Any:
 
 
 def _check_url_host_allowed(url: str, allowed_hosts: tuple[str, ...], field_label: str) -> None:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or not host:
-        raise ValueError(f"{url!r} must be an http(s) URL with a valid host")
-    if host not in allowed_hosts:
-        raise ValueError(
-            f"host {host!r} is not in {field_label} ({', '.join(allowed_hosts) or 'empty'})"
-        )
+    try:
+        require_allowed_host(url, allowed_hosts)
+    except ValueError as exc:
+        raise ValueError(f"{field_label}: {exc}") from exc
 
 
 class ShopConfig(BaseSettings):

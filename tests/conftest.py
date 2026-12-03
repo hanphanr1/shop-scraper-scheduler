@@ -6,10 +6,12 @@ import os
 import random
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from shop_scraper.clock import FixedClock
 from shop_scraper.config import Settings
 
 DEFAULT_SUITE_BUDGET_SECONDS = 45.0
@@ -67,6 +69,15 @@ def settings(tmp_path: Path) -> Settings:
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         data_dir=tmp_path / "data",
         export_dir=tmp_path / "exports",
+    )
+
+
+@pytest.fixture
+def fixed_clock() -> FixedClock:
+    """Deterministic UTC clock starting at 2026-01-01T00:00:00Z with 1s steps."""
+    return FixedClock(
+        start=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+        step=timedelta(seconds=1),
     )
 
 
