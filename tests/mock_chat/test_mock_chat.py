@@ -624,3 +624,39 @@ def test_configured_logging_redacts_exception_traceback_with_bot_token(
 
     assert secret_token not in caplog.text
     assert "/bot[REDACTED]/sendMessage" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix", "json_body"),
+    [
+        ("POST", "/sendMessage/", {"chat_id": "room-1", "text": "hello"}),
+        ("GET", "/getMe/", None),
+        ("GET", "/messages/", None),
+    ],
+)
+@pytest.mark.parametrize("use_valid_token", [True, False])
+def test_trailing_slash_routes_do_not_redirect_or_leak_token(
+    method: str,
+    suffix: str,
+    json_body: dict[str, Any] | None,
+    use_valid_token: bool,
+) -> None:
+    valid_token = "123456:synth-slash-valid-8811"
+    wrong_token = "654321:synth-slash-wrong-2299"
+    sent_token = valid_token if use_valid_token else wrong_token
+
+    app = create_app(valid_token)
+    client = TestClient(app)
+    resp = client.request(
+        method,
+        f"/bot{sent_token}{suffix}",
+        json=json_body,
+        follow_redirects=False,
+    )
+
+    assert resp.status_code == 404
+    assert "location" not in {k.lower() for k in resp.headers}
+    raw_headers = repr(dict(resp.headers))
+    for secret in (valid_token, wrong_token):
+        assert secret not in resp.text
+        assert secret not in raw_headers

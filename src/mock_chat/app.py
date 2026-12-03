@@ -137,6 +137,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        redirect_slashes=False,
     )
     app.state.messages = []
     app.state.fail_plan = deque()
