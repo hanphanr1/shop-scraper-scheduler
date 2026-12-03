@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 from sqlalchemy.orm import Session
-from tests.storage.builders import make_record, make_run
+from tests.storage.builders import make_record, make_run, seed_day
 
 from shop_scraper.clock import FixedClock
 from shop_scraper.db.models import Product
@@ -151,3 +151,117 @@ def test_detect_changes_price_up_price_down_and_unchanged(
     assert p1.latest_price_minor == 1699
     assert p1.last_seen_day == day1
     assert p1.active is True
+
+
+@pytest.mark.parametrize(
+    ("old_stock", "new_stock", "expected_kind"),
+    [
+        (StockState.IN_STOCK, StockState.OUT_OF_STOCK, ChangeKind.OUT_OF_STOCK),
+        (StockState.LOW_STOCK, StockState.OUT_OF_STOCK, ChangeKind.OUT_OF_STOCK),
+        (StockState.OUT_OF_STOCK, StockState.IN_STOCK, ChangeKind.BACK_IN_STOCK),
+        (StockState.OUT_OF_STOCK, StockState.LOW_STOCK, ChangeKind.BACK_IN_STOCK),
+        (StockState.IN_STOCK, StockState.LOW_STOCK, None),
+        (StockState.LOW_STOCK, StockState.IN_STOCK, None),
+        (StockState.IN_STOCK, StockState.IN_STOCK, None),
+        (StockState.LOW_STOCK, StockState.LOW_STOCK, None),
+        (StockState.OUT_OF_STOCK, StockState.OUT_OF_STOCK, None),
+    ],
+)
+def test_detect_changes_stock_transition_matrix(
+    session: Session,
+    fixed_clock: FixedClock,
+    old_stock: StockState,
+    new_stock: StockState,
+    expected_kind: ChangeKind | None,
+) -> None:
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [make_record("P0001", price_minor=1999, stock=old_stock)],
+        clock=fixed_clock,
+    )
+    _, _, changes = seed_day(
+        session,
+        date(2026, 1, 2),
+        [make_record("P0001", price_minor=1999, stock=new_stock)],
+        clock=fixed_clock,
+    )
+
+    if expected_kind is None:
+        assert changes == []
+    else:
+        assert len(changes) == 1
+        chg = changes[0]
+        assert chg.kind == expected_kind.value
+        assert chg.old_stock == old_stock.value
+        assert chg.new_stock == new_stock.value
+        assert chg.old_price_minor is None
+        assert chg.new_price_minor is None
+        assert chg.pct_change_bp is None
+
+
+def test_detect_changes_emits_multiple_changes_for_one_observation(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record("P0001", price_minor=2000, stock=StockState.OUT_OF_STOCK),
+            make_record("P0002", price_minor=1000, stock=StockState.IN_STOCK),
+        ],
+        clock=fixed_clock,
+    )
+    _, _, changes = seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record("P0001", price_minor=1600, stock=StockState.IN_STOCK),
+            make_record("P0002", price_minor=1250, stock=StockState.OUT_OF_STOCK),
+        ],
+        clock=fixed_clock,
+    )
+
+    by_key = {(c.product_id, c.kind): c for c in changes}
+    assert set(by_key.keys()) == {
+        ("P0001", ChangeKind.PRICE_DOWN.value),
+        ("P0001", ChangeKind.BACK_IN_STOCK.value),
+        ("P0002", ChangeKind.PRICE_UP.value),
+        ("P0002", ChangeKind.OUT_OF_STOCK.value),
+    }
+    assert by_key[("P0001", ChangeKind.PRICE_DOWN.value)].pct_change_bp == -2000
+    assert by_key[("P0001", ChangeKind.BACK_IN_STOCK.value)].new_stock == StockState.IN_STOCK.value
+    assert by_key[("P0002", ChangeKind.PRICE_UP.value)].pct_change_bp == 2500
+    oos = by_key[("P0002", ChangeKind.OUT_OF_STOCK.value)]
+    assert oos.new_stock == StockState.OUT_OF_STOCK.value
+
+
+def test_detect_changes_currency_change_emits_no_price_change(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record("P0001", price_minor=2000, currency="EUR", stock=StockState.IN_STOCK),
+            make_record("P0002", price_minor=2000, currency="EUR", stock=StockState.OUT_OF_STOCK),
+        ],
+        clock=fixed_clock,
+    )
+    _, _, changes = seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record("P0001", price_minor=2200, currency="USD", stock=StockState.IN_STOCK),
+            make_record("P0002", price_minor=1500, currency="GBP", stock=StockState.IN_STOCK),
+        ],
+        clock=fixed_clock,
+    )
+
+    assert len(changes) == 1
+    assert changes[0].product_id == "P0002"
+    assert changes[0].kind == ChangeKind.BACK_IN_STOCK.value
+    p1 = session.get(Product, "P0001")
+    assert p1 is not None and p1.currency == "USD" and p1.latest_price_minor == 2200

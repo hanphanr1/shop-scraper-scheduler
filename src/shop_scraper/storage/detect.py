@@ -11,9 +11,12 @@ from sqlalchemy.orm import Session
 from shop_scraper.clock import Clock
 from shop_scraper.db.engine import insert_ignore
 from shop_scraper.db.models import Change, Observation, Product, Run
-from shop_scraper.schemas import ChangeKind
+from shop_scraper.schemas import ChangeKind, StockState
 
 _BATCH_SIZE = 200
+_AVAILABLE_STOCK: frozenset[str] = frozenset(
+    {StockState.IN_STOCK.value, StockState.LOW_STOCK.value}
+)
 _T = TypeVar("_T")
 
 
@@ -97,26 +100,51 @@ def detect_changes(
                     "created_at": detected_at,
                 }
             )
-        elif obs.currency == prev_obs.currency and obs.price_minor != prev_obs.price_minor:
-            kind = (
-                ChangeKind.PRICE_UP.value
-                if obs.price_minor > prev_obs.price_minor
-                else ChangeKind.PRICE_DOWN.value
-            )
-            candidate_rows.append(
-                {
-                    "run_id": run.id,
-                    "product_id": obs.product_id,
-                    "obs_day": obs.obs_day,
-                    "kind": kind,
-                    "old_price_minor": prev_obs.price_minor,
-                    "new_price_minor": obs.price_minor,
-                    "pct_change_bp": compute_pct_change_bp(prev_obs.price_minor, obs.price_minor),
-                    "old_stock": None,
-                    "new_stock": None,
-                    "created_at": detected_at,
-                }
-            )
+        else:
+            if obs.currency == prev_obs.currency and obs.price_minor != prev_obs.price_minor:
+                kind = (
+                    ChangeKind.PRICE_UP.value
+                    if obs.price_minor > prev_obs.price_minor
+                    else ChangeKind.PRICE_DOWN.value
+                )
+                candidate_rows.append(
+                    {
+                        "run_id": run.id,
+                        "product_id": obs.product_id,
+                        "obs_day": obs.obs_day,
+                        "kind": kind,
+                        "old_price_minor": prev_obs.price_minor,
+                        "new_price_minor": obs.price_minor,
+                        "pct_change_bp": compute_pct_change_bp(
+                            prev_obs.price_minor, obs.price_minor
+                        ),
+                        "old_stock": None,
+                        "new_stock": None,
+                        "created_at": detected_at,
+                    }
+                )
+
+            stock_kind: str | None = None
+            if prev_obs.stock in _AVAILABLE_STOCK and obs.stock == StockState.OUT_OF_STOCK.value:
+                stock_kind = ChangeKind.OUT_OF_STOCK.value
+            elif prev_obs.stock == StockState.OUT_OF_STOCK.value and obs.stock in _AVAILABLE_STOCK:
+                stock_kind = ChangeKind.BACK_IN_STOCK.value
+
+            if stock_kind is not None:
+                candidate_rows.append(
+                    {
+                        "run_id": run.id,
+                        "product_id": obs.product_id,
+                        "obs_day": obs.obs_day,
+                        "kind": stock_kind,
+                        "old_price_minor": None,
+                        "new_price_minor": None,
+                        "pct_change_bp": None,
+                        "old_stock": prev_obs.stock,
+                        "new_stock": obs.stock,
+                        "created_at": detected_at,
+                    }
+                )
 
         if obs.obs_day < product.first_seen_day:
             product.first_seen_day = obs.obs_day
