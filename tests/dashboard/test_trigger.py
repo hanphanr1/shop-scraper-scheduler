@@ -149,6 +149,26 @@ def test_credential_or_malformed_origin_is_not_echoed(
     _assert_clean(response, _MARKER, _SOLIDUS, "user:", html=False)
 
 
+def test_trigger_rejects_unexpected_query_keys(settings: Settings, engine: Engine) -> None:
+    trigger, calls = _counting(TriggerOutcome.STARTED)
+    client = _client(settings, engine, trigger)
+    secret = "synth-trigger-query-secret"
+    response = client.post(
+        f"/runs/trigger?extra={secret}",
+        headers={
+            "HX-Request": "true",
+            "Origin": "http://127.0.0.1",
+            "Sec-Fetch-Site": "same-origin",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid_query"}
+    assert calls["n"] == 0
+    _assert_clean(response, secret, html=False)
+
+
 def test_get_trigger_is_method_not_allowed(settings: Settings, engine: Engine) -> None:
     trigger, calls = _counting(TriggerOutcome.STARTED)
     client = _client(settings, engine, trigger)

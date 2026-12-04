@@ -22,6 +22,7 @@ from shop_scraper.dashboard.params import (
     RUNS_QUERY,
     NotFoundId,
     ParsedQuery,
+    QuerySpec,
     parse_int_id,
     parse_request,
 )
@@ -31,6 +32,7 @@ from shop_scraper.netguard import _safe_urlparse
 from shop_scraper.schemas import TriggerOutcome
 
 router = APIRouter()
+_TRIGGER_QUERY = QuerySpec(enums={}, allow_page=False)
 
 
 def _format_origin(scheme: str, host: str, port: int | None) -> str:
@@ -138,6 +140,7 @@ def runs_page(request: Request) -> Response:
 def trigger_run(request: Request) -> Response:
     if request.method != "POST":
         return JSONResponse({"error": "method_not_allowed"}, status_code=405)
+    parse_request(request, _TRIGGER_QUERY)
     if not _trigger_permitted(request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     outcome = request.app.state.run_trigger()
