@@ -16,9 +16,11 @@ from typing import Any, Final
 
 import httpx
 from pydantic import ValidationError
+from sqlalchemy import Engine
+from sqlalchemy.exc import ArgumentError, NoSuchModuleError
 
 from demo_shop.app import create_app as create_shop_app
-from demo_shop.app import run_shop
+from demo_shop.app import run_shop, validate_bind_host
 from mock_chat.app import run_server as run_chat_server
 from shop_scraper.alerts.client import ChatClient
 from shop_scraper.alerts.dispatch import requeue_dead
@@ -96,6 +98,31 @@ def _build_source_factory(
     return lambda: PlaywrightSource(settings, sleep=sleep, rng=rng)
 
 
+def _config_error(loc: tuple[str, ...], msg: str) -> ConfigError:
+    return ConfigError([{"loc": loc, "type": "value_error", "msg": msg}])
+
+
+def _make_engine_or_config_error(url: str) -> Engine:
+    try:
+        return make_engine(url)
+    except (ArgumentError, NoSuchModuleError):
+        raise _config_error(("database_url",), "invalid database URL") from None
+
+
+def _require_bind_or_config_error(
+    host: str,
+    *,
+    allow_container: bool | None = None,
+    use_shop_env: bool = False,
+) -> str:
+    try:
+        if use_shop_env:
+            return validate_bind_host(host, allow_container=allow_container)
+        return require_loopback_bind(host, allow_container=bool(allow_container))
+    except ValueError as exc:
+        raise _config_error(("host",), str(exc)) from None
+
+
 def _build_chat_client(settings: Settings, stack: ExitStack) -> ChatClient | None:
     """Create a validated ChatClient when alerts are enabled, or None when disabled."""
     if not settings.alerts_enabled:
@@ -104,14 +131,17 @@ def _build_chat_client(settings: Settings, stack: ExitStack) -> ChatClient | Non
     assert settings.chat_bot_token is not None
     assert settings.chat_id is not None
     http = stack.enter_context(_build_chat_http_client(settings))
-    return ChatClient(
-        http,
-        base_url=settings.chat_base_url,
-        token=settings.chat_bot_token,
-        chat_id=settings.chat_id,
-        timeout=settings.alert_timeout_seconds,
-        allowed_hosts=settings.allowed_chat_hosts,
-    )
+    try:
+        return ChatClient(
+            http,
+            base_url=settings.chat_base_url,
+            token=settings.chat_bot_token,
+            chat_id=settings.chat_id,
+            timeout=settings.alert_timeout_seconds,
+            allowed_hosts=settings.allowed_chat_hosts,
+        )
+    except ValueError as exc:
+        raise _config_error(("chat",), str(exc)) from None
 
 
 def _print_err(message: str, settings: Settings | None = None) -> None:
@@ -155,7 +185,7 @@ def _exit_code_for_summary(summary: RunSummary) -> int:
 def _cmd_init_db(_args: argparse.Namespace) -> int:
     settings = load_settings()
     configure_logging(settings.log_level, extra_secrets=extract_extra_secrets(settings))
-    engine = make_engine(settings.database_url)
+    engine = _make_engine_or_config_error(settings.database_url)
     try:
         init_db(engine)
     finally:
@@ -171,6 +201,7 @@ def _cmd_shop(args: argparse.Namespace) -> int:
     if args.port is not None:
         overrides["port"] = args.port
     shop_cfg = _load_shop_config_with_overrides(**overrides)
+    _require_bind_or_config_error(shop_cfg.host, use_shop_env=True)
     run_shop(shop_cfg)
     return EXIT_SUCCESS
 
@@ -183,6 +214,10 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         overrides["chat_port"] = args.port
     settings = _load_settings_with_overrides(**overrides)
     configure_logging(settings.log_level, extra_secrets=extract_extra_secrets(settings))
+    _require_bind_or_config_error(
+        settings.chat_host,
+        allow_container=settings.allow_container_bind,
+    )
     if settings.chat_bot_token is None or not settings.chat_bot_token.get_secret_value().strip():
         _print_err("SCRAPER_CHAT_BOT_TOKEN must be set to run the mock chat server", settings)
         return EXIT_CONFIG_ERROR
@@ -199,12 +234,16 @@ def _cmd_export(args: argparse.Namespace) -> int:
     settings = load_settings()
     configure_logging(settings.log_level, extra_secrets=extract_extra_secrets(settings))
     out_dir = Path(args.out_dir) if args.out_dir is not None else settings.export_dir
-    engine = make_engine(settings.database_url)
+    engine = _make_engine_or_config_error(settings.database_url)
     try:
         init_db(engine)
         session_factory = make_session_factory(engine)
-        with session_factory() as session:
+        lock = RunLock(settings.data_dir / "run.lock")
+        with lock, session_factory() as session:
             stats = export_all(session, out_dir)
+    except RunLockBusy:
+        _print_err("run lock busy", settings)
+        return EXIT_LOCK_BUSY
     except ExportError as exc:
         _print_err(f"export failed: {exc}", settings)
         return EXIT_FAILED
@@ -228,7 +267,7 @@ def _cmd_alerts_dispatch(_args: argparse.Namespace) -> int:
     with ExitStack() as stack:
         chat_client = _build_chat_client(settings, stack)
         assert chat_client is not None
-        engine = make_engine(settings.database_url)
+        engine = _make_engine_or_config_error(settings.database_url)
         stack.callback(engine.dispose)
         init_db(engine)
         session_factory = make_session_factory(engine)
@@ -258,7 +297,7 @@ def _cmd_alerts_dispatch(_args: argparse.Namespace) -> int:
 def _cmd_alerts_requeue_dead(_args: argparse.Namespace) -> int:
     settings = load_settings()
     configure_logging(settings.log_level, extra_secrets=extract_extra_secrets(settings))
-    engine = make_engine(settings.database_url)
+    engine = _make_engine_or_config_error(settings.database_url)
     try:
         init_db(engine)
         session_factory = make_session_factory(engine)
@@ -298,7 +337,7 @@ def _cmd_run_once(args: argparse.Namespace) -> int:
             timeout=settings.robots_timeout_seconds,
         )
 
-        engine = make_engine(settings.database_url)
+        engine = _make_engine_or_config_error(settings.database_url)
         stack.callback(engine.dispose)
         init_db(engine)
         session_factory = make_session_factory(engine)
@@ -332,7 +371,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     configure_logging(settings.log_level, extra_secrets=extract_extra_secrets(settings))
 
     # Validate bind host before allocating DB/scheduler resources.
-    require_loopback_bind(settings.dashboard_host, allow_container=settings.allow_container_bind)
+    _require_bind_or_config_error(
+        settings.dashboard_host,
+        allow_container=settings.allow_container_bind,
+    )
 
     with ExitStack() as stack:
         chat_client = _build_chat_client(settings, stack)
@@ -343,7 +385,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             timeout=settings.robots_timeout_seconds,
         )
 
-        engine = make_engine(settings.database_url)
+        engine = _make_engine_or_config_error(settings.database_url)
         stack.callback(engine.dispose)
         init_db(engine)
         session_factory = make_session_factory(engine)
@@ -479,10 +521,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler: Callable[[argparse.Namespace], int] = args.handler
     try:
         return handler(args)
-    except (ConfigError, ValueError) as exc:
+    except ConfigError as exc:
         _print_err(str(exc))
         return EXIT_CONFIG_ERROR
     except Exception as exc:
-        _LOGGER.exception("unhandled CLI error")
-        _print_err(f"{type(exc).__name__}: {exc}")
+        _LOGGER.error("unhandled CLI error type=%s", type(exc).__name__)
+        _print_err(f"unexpected {type(exc).__name__}")
         return EXIT_FAILED

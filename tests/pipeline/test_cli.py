@@ -213,6 +213,20 @@ def test_cli_config_error_and_malformed_chat_token_return_exit_2(
     err3 = capsys.readouterr().err
     assert "synth-secret-777" not in err3
 
+    # Invalid SCRAPER_DATABASE_URL (parse error or unknown dialect) -> exit 2, fixed msg, no trace.
+    monkeypatch.delenv("SCRAPER_CHAT_BASE_URL", raising=False)
+    monkeypatch.delenv("SCRAPER_CHAT_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SCRAPER_CHAT_ID", raising=False)
+    for bad_dsn in ("not a url synth-dsn-marker-1", "unknown_dialect://user:synth-dsn-marker-2@h"):
+        monkeypatch.setenv("SCRAPER_DATABASE_URL", bad_dsn)
+        for argv in (["init-db"], ["export"], ["run-once"], ["serve", "--no-scheduler"]):
+            assert cli_mod.main(argv) == 2
+            captured = capsys.readouterr()
+            assert "invalid database URL" in captured.err
+            assert "Traceback" not in captured.err
+            assert "synth-dsn-marker" not in captured.err
+            assert "synth-dsn-marker" not in captured.out
+
 
 def test_cli_shop_and_chat_delegate_to_run_helpers_with_bind_guard(
     monkeypatch: pytest.MonkeyPatch,
@@ -598,3 +612,64 @@ def test_cli_help_returns_zero(capsys: pytest.CaptureFixture[str]) -> None:
     help_text = capsys.readouterr().out
     for cmd in ("init-db", "shop", "chat", "export", "alerts", "run-once", "serve", "demo-offline"):
         assert cmd in help_text
+
+
+def test_cli_export_returns_exit_3_when_lock_busy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    assert cli_mod.main(["init-db"]) == 0
+    capsys.readouterr()
+
+    with RunLock(tmp_path / "data" / "run.lock"):
+        assert cli_mod.main(["export"]) == 3
+
+    err = capsys.readouterr().err
+    assert "busy" in err.lower()
+
+
+def test_cli_run_once_export_failed_exits_1_while_preserving_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    _mock_robots_client(monkeypatch)
+    (tmp_path / "exports").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "exports" / "observations.csv").write_text("bad,header\n1,2\n", encoding="utf-8")
+
+    ok_html = render_catalogue(_two_products(), date(2026, 1, 1), complete=True)
+
+    @contextmanager
+    def _cm() -> Iterator[PageSource]:
+        yield _StubSource([RenderedPage(html=ok_html, final_url="http://127.0.0.1:8611/")])
+
+    monkeypatch.setattr(cli_mod, "_build_source_factory", lambda _s, _sl, _r: _cm)
+    assert cli_mod.main(["run-once"]) == 1
+    out = capsys.readouterr().out
+    assert "status=success" in out
+    assert "error_code=export_failed" in out
+
+
+def test_cli_value_error_inside_run_exits_1_without_echoing_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _base_env(monkeypatch, tmp_path)
+    _mock_robots_client(monkeypatch)
+
+    secret_detail = "synth-internal-value-error-4242"
+
+    def _boom_run_once(*_args: object, **_kwargs: object) -> object:
+        raise ValueError(f"internal parse failure {secret_detail}")
+
+    monkeypatch.setattr(cli_mod, "run_once", _boom_run_once)
+    assert cli_mod.main(["run-once"]) == 1
+    captured = capsys.readouterr()
+    assert "unexpected ValueError" in captured.err
+    assert secret_detail not in captured.out
+    assert secret_detail not in captured.err
+    assert "Traceback" not in captured.err
