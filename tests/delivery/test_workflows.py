@@ -186,6 +186,7 @@ def test_scheduled_scrape_workflow_triggers_command_artifact_and_no_urls() -> No
         if str(step.get("uses", "")).startswith("actions/upload-artifact@")
     ]
     assert len(upload_steps) == 1
+    assert upload_steps[0].get("if") == "${{ !cancelled() }}"
     upload_with = upload_steps[0]["with"]
     assert upload_with["path"] == "exports/*.csv"
     assert int(upload_with["retention-days"]) == 14
