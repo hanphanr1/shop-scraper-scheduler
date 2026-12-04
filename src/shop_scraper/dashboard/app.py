@@ -19,6 +19,11 @@ from starlette.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from shop_scraper.config import Settings
+from shop_scraper.dashboard.params import InvalidQuery, QueryEncodingError, decode_query
+from shop_scraper.dashboard.routes_alerts import router as alerts_router
+from shop_scraper.dashboard.routes_changes import router as changes_router
+from shop_scraper.dashboard.routes_products import router as products_router
+from shop_scraper.dashboard.routes_runs import router as runs_router
 from shop_scraper.logging_setup import (
     KeyValueFormatter,
     RedactingFilter,
@@ -72,6 +77,31 @@ def _apply_security_headers(raw_headers: list[tuple[bytes, bytes]]) -> list[tupl
         kept.append((b"cache-control", b"no-store"))
         kept.append((b"vary", b"HX-Request, HX-History-Restore-Request"))
     return kept
+
+
+class QueryEncodingMiddleware:
+    """Reject query strings that are not strict UTF-8 before a route reads them."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        raw = scope.get("query_string", b"")
+        if isinstance(raw, (bytes, bytearray)) and raw:
+            try:
+                decode_query(bytes(raw))
+            except QueryEncodingError:
+                response = JSONResponse({"error": "bad_request"}, status_code=400)
+                await response(scope, receive, send)
+                return
+            except InvalidQuery:
+                response = JSONResponse({"error": "invalid_query"}, status_code=422)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:
@@ -180,6 +210,16 @@ def create_app(
         _ = (request, exc)
         return JSONResponse({"error": "invalid_query"}, status_code=422)
 
+    @app.exception_handler(InvalidQuery)
+    async def handle_invalid_query(request: Request, exc: InvalidQuery) -> JSONResponse:
+        _ = (request, exc)
+        return JSONResponse({"error": "invalid_query"}, status_code=422)
+
+    @app.exception_handler(QueryEncodingError)
+    async def handle_query_encoding(request: Request, exc: QueryEncodingError) -> JSONResponse:
+        _ = (request, exc)
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/favicon.ico", include_in_schema=False)
@@ -194,14 +234,16 @@ def create_app(
     def root() -> RedirectResponse:
         return RedirectResponse(url="/runs", status_code=302)
 
-    @app.get("/runs")
-    def runs_page(request: Request) -> Response:
-        return templates.TemplateResponse(request, "runs.html", {"request": request})
+    app.include_router(runs_router)
+    app.include_router(products_router)
+    app.include_router(changes_router)
+    app.include_router(alerts_router)
 
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(settings.dashboard_allowed_hosts),
     )
+    app.add_middleware(QueryEncodingMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     return app
 
