@@ -201,6 +201,16 @@ def test_run_shop_redacts_uvicorn_error_traceback_and_messages(
         saved_state[name] = (list(lg.handlers), lg.level, lg.propagate)
 
     called = False
+    root = logging.getLogger()
+    probe_formatter = logging.Formatter("%(message)s")
+    probe_filter = logging.Filter()
+    probe = logging.StreamHandler(io.StringIO())
+    probe.setFormatter(probe_formatter)
+    probe.addFilter(probe_filter)
+    root.addHandler(probe)
+    saved_root_handlers = [
+        (handler, list(handler.filters), handler.formatter) for handler in root.handlers
+    ]
 
     def fake_server_run(self: uvicorn.Server, sockets: Any = None) -> None:
         nonlocal called
@@ -226,8 +236,15 @@ def test_run_shop_redacts_uvicorn_error_traceback_and_messages(
             lg.handlers = handlers
             lg.level = level
             lg.propagate = propagate
+        for handler, filters, formatter in saved_root_handlers:
+            handler.filters = list(filters)
+            handler.setFormatter(formatter)
+        root.removeHandler(probe)
 
     assert called is True
+    for handler, filters, formatter in saved_root_handlers:
+        assert handler.formatter is formatter
+        assert list(handler.filters) == filters
     output = stderr_buf.getvalue()
     assert "RuntimeError" in output
     assert "/bot[REDACTED]" in output
