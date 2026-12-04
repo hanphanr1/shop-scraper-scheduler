@@ -7,8 +7,10 @@ import random
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import Engine
@@ -17,6 +19,9 @@ from sqlalchemy.orm import Session
 from shop_scraper.clock import FixedClock
 from shop_scraper.config import Settings
 from shop_scraper.db.engine import init_db, make_engine, make_session_factory
+
+if TYPE_CHECKING:
+    from shop_scraper.pipeline.demo import DemoSummary
 
 DEFAULT_SUITE_BUDGET_SECONDS = 45.0
 _SESSION_START_KEY: pytest.StashKey[float] = pytest.StashKey()
@@ -108,3 +113,24 @@ def fixed_clock() -> FixedClock:
 def rng() -> random.Random:
     """Deterministic RNG for tests."""
     return random.Random(20260101)
+
+
+@dataclass(frozen=True, slots=True)
+class DemoRunResult:
+    """Result and output directory from a single real offline demo run."""
+
+    summary: DemoSummary
+    out_dir: Path
+    elapsed_seconds: float
+
+
+@pytest.fixture(scope="session")
+def shared_demo_offline_run(tmp_path_factory: pytest.TempPathFactory) -> DemoRunResult:
+    """Lazily run the 9-step offline demo once per session for browser tests that request it."""
+    from shop_scraper.pipeline.demo import run_demo_offline
+
+    out_dir = tmp_path_factory.mktemp("shared-demo") / "run1"
+    started = time.monotonic()
+    summary = run_demo_offline(out_dir=out_dir)
+    elapsed = time.monotonic() - started
+    return DemoRunResult(summary=summary, out_dir=out_dir, elapsed_seconds=elapsed)

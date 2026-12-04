@@ -11,11 +11,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from tests.conftest import DemoRunResult
 from tests.test_wording import find_violations
 
 from shop_scraper.cli import build_parser
 from shop_scraper.config import Settings, ShopConfig
-from shop_scraper.pipeline.demo import DEMO_BOT_TOKEN, render_summary, run_demo_offline
+from shop_scraper.pipeline.demo import DEMO_BOT_TOKEN, render_summary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 README_PATH = REPO_ROOT / "README.md"
@@ -209,7 +210,10 @@ def test_readme_includes_plan_commands_and_cron_example() -> None:
         "make screenshots",
         "uv run shop-scraper run-once --with-demo-shop",
         "uv run shop-scraper serve",
-        "*/30 * * * * cd /opt/shop-scraper-scheduler && uv run shop-scraper run-once",
+        (
+            "*/30 * * * * cd /opt/shop-scraper-scheduler && mkdir -p logs "
+            "&& uv run shop-scraper run-once >> logs/cron.log 2>&1"
+        ),
         ".github/workflows/scheduled-scrape.yml",
         "observations.csv",
         "changes.csv",
@@ -231,6 +235,31 @@ def test_readme_states_key_limitations_and_responsible_use() -> None:
     assert "fcntl" in lower
     assert "reset" in lower and "export" in lower
     assert "ids" in lower or "id" in lower
+    assert "export_failed" in text
+
+
+def test_readme_quickstart_mock_chat_sets_bot_token() -> None:
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    section_match = re.search(
+        r"^##\s+Quick Start\s*$(.*?)(?=^##\s+|\Z)",
+        readme_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert section_match is not None, "README.md missing '## Quick Start' section"
+    quick_start = section_match.group(1)
+
+    chat_lines = [
+        line.strip()
+        for _lang, body in _FENCED_BLOCK_RE.findall(quick_start)
+        for line in body.splitlines()
+        if "shop-scraper chat" in line.split("#", 1)[0]
+    ]
+    assert chat_lines, "README.md Quick Start must include a `shop-scraper chat` command"
+    for line in chat_lines:
+        assert re.search(r"\bSCRAPER_CHAT_BOT_TOKEN=\S+", line), (
+            f"Quick Start mock-chat command must set SCRAPER_CHAT_BOT_TOKEN: {line!r}"
+        )
+    assert "same" in quick_start.lower() and "SCRAPER_CHAT_BOT_TOKEN" in quick_start
 
 
 def test_cli_help_runs_cleanly_and_lists_all_subcommands() -> None:
@@ -390,10 +419,11 @@ def test_demo_output_file_matches_readme_embed_and_has_no_secrets() -> None:
 
 
 @pytest.mark.browser
-def test_demo_output_matches_fresh_offline_demo_run(tmp_path: Path) -> None:
+def test_demo_output_matches_fresh_offline_demo_run(
+    shared_demo_offline_run: DemoRunResult,
+) -> None:
     assert DEMO_OUTPUT_PATH.is_file(), "docs/demo-output.txt must exist"
-    summary = run_demo_offline(out_dir=tmp_path / "demo")
-    fresh_text = render_summary(summary)
+    fresh_text = render_summary(shared_demo_offline_run.summary)
 
     saved_text = DEMO_OUTPUT_PATH.read_text(encoding="utf-8").rstrip("\n")
     assert saved_text == fresh_text, (

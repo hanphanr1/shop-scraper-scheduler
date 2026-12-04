@@ -8,19 +8,21 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import DemoRunResult
 
 from shop_scraper.pipeline.demo import DEMO_BOT_TOKEN, render_summary, run_demo_offline
 
 pytestmark = pytest.mark.browser
 
 
-def test_demo_offline_runs_twice_byte_identical_within_budget(tmp_path: Path) -> None:
+def test_demo_offline_runs_twice_byte_identical_within_budget(
+    shared_demo_offline_run: DemoRunResult,
+    tmp_path: Path,
+) -> None:
+    first = shared_demo_offline_run.summary
     started = time.monotonic()
-
-    first = run_demo_offline(out_dir=tmp_path / "run1")
     second = run_demo_offline(out_dir=tmp_path / "run2")
-
-    elapsed = time.monotonic() - started
+    elapsed = shared_demo_offline_run.elapsed_seconds + (time.monotonic() - started)
     assert elapsed <= 90.0, f"Two offline demo runs took {elapsed:.2f}s (> 90s)"
 
     text1 = render_summary(first)
@@ -38,7 +40,7 @@ def test_demo_offline_runs_twice_byte_identical_within_budget(tmp_path: Path) ->
     assert DEMO_BOT_TOKEN not in text1
 
     for name in ("observations.csv", "changes.csv", "latest_prices.csv"):
-        csv_path = tmp_path / "run1" / "exports" / name
+        csv_path = shared_demo_offline_run.out_dir / "exports" / name
         assert csv_path.is_file()
         assert DEMO_BOT_TOKEN not in csv_path.read_text(encoding="utf-8")
 
