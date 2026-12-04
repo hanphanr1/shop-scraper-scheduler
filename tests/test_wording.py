@@ -145,8 +145,11 @@ def find_violations(
 
         for url_match in URL_RE.finditer(line):
             raw_url = url_match.group(0).rstrip(".,;:")
-            parsed = urlparse(raw_url)
-            host = parsed.hostname
+            try:
+                host = urlparse(raw_url).hostname
+            except ValueError:
+                violations.append(f"{source}:{line_no}: url-malformed ({raw_url!r})")
+                continue
             if host and not _is_allowed_host(host):
                 violations.append(f"{source}:{line_no}: disallowed-url-host ({host!r})")
 
@@ -222,6 +225,16 @@ def test_policy_source_contains_no_plain_forbidden_terms() -> None:
 def test_wording_self_test_catches_planted_samples(sample: str) -> None:
     violations = find_violations(sample, source="planted.txt")
     assert violations, f"Expected violation for planted sample: {sample!r}"
+
+
+def test_wording_reports_malformed_url_and_continues() -> None:
+    malformed = _decode("uggc://[::1")
+    unapproved = _decode("uggcf://hanccebirq-iraqbe.rknzcyr/vgrzf")
+
+    assert find_violations(f"{malformed} {unapproved}", source="planted.txt") == [
+        f"planted.txt:1: url-malformed ({malformed!r})",
+        "planted.txt:1: disallowed-url-host ('unapproved-vendor.example')",
+    ]
 
 
 def test_wording_self_test_allows_clean_samples() -> None:
