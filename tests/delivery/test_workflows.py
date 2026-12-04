@@ -89,9 +89,28 @@ def test_ci_workflow_defines_check_browser_integration_and_compose_jobs() -> Non
     jobs: dict[str, dict[str, Any]] = data["jobs"]
     assert {"check", "browser", "integration", "compose"}.issubset(set(jobs.keys()))
 
-    # check job: Python 3.11 and 3.12 matrix running make check
-    check_versions = jobs["check"]["strategy"]["matrix"]["python-version"]
-    assert set(check_versions) == {"3.11", "3.12"}
+    # check, browser, and integration jobs all test Python 3.11 and 3.12;
+    # compose stays on the container image Python.
+    for matrix_job_name in ("check", "browser", "integration"):
+        matrix_job = jobs[matrix_job_name]
+        strategy = matrix_job.get("strategy")
+        assert isinstance(strategy, dict), f"{matrix_job_name} must define a strategy matrix"
+        assert strategy.get("fail-fast") is False, f"{matrix_job_name} should set fail-fast: false"
+        versions = strategy["matrix"]["python-version"]
+        assert set(versions) == {"3.11", "3.12"}, (
+            f"{matrix_job_name} must test Python 3.11 and 3.12, got {versions!r}"
+        )
+        uv_steps = [
+            s
+            for s in matrix_job["steps"]
+            if str(s.get("uses", "")).startswith("astral-sh/setup-uv@")
+        ]
+        assert len(uv_steps) == 1
+        assert uv_steps[0]["with"]["python-version"] == "${{ matrix.python-version }}"
+
+    assert "strategy" not in jobs["compose"], "compose job should stay on the image Python"
+
+    # check job: runs uv sync --frozen and make check
     check_runs = "\n".join(str(s.get("run", "")) for s in jobs["check"]["steps"])
     assert "uv sync --frozen" in check_runs
     assert "make check" in check_runs
