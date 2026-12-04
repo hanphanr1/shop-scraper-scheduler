@@ -329,3 +329,59 @@ def export_changes(session: Session, out_dir: Path | str) -> int:
     path = directory / "changes.csv"
     existing = validate_existing_csv(path, CHANGES_HEADER, read_keys=True)
     return _export_changes_with_state(session, path, existing)
+
+
+def _export_latest_prices_to_path(session: Session, path: Path) -> int:
+    products = session.scalars(select(Product).order_by(Product.product_id.asc())).all()
+    rows: list[list[str]] = [
+        [
+            neutralize_formula(product.product_id),
+            neutralize_formula(product.title),
+            neutralize_formula(product.brand),
+            str(product.latest_price_minor),
+            format_price_decimal(product.latest_price_minor),
+            neutralize_formula(product.currency),
+            neutralize_formula(product.latest_stock),
+            "true" if product.active else "false",
+            format_iso_date(product.last_seen_day),
+            neutralize_formula(product.url),
+        ]
+        for product in products
+    ]
+    payload = format_csv_rows([LATEST_PRICES_HEADER, *rows])
+    _atomic_write_bytes(path, payload)
+    return len(rows)
+
+
+def export_latest_prices(session: Session, out_dir: Path | str) -> int:
+    """Atomically rewrite ``latest_prices.csv`` sorted by ``product_id``."""
+    directory = _ensure_export_dir(out_dir)
+    path = directory / "latest_prices.csv"
+    validate_existing_csv(path, LATEST_PRICES_HEADER, read_keys=False)
+    return _export_latest_prices_to_path(session, path)
+
+
+def export_all(session: Session, out_dir: Path | str) -> ExportStats:
+    """Export observations, changes (append-only), and latest_prices (snapshot) CSVs.
+
+    Validates all existing headers before modifying any file so a foreign header in
+    any target refuses the export cleanly without partial overwrites.
+    """
+    directory = _ensure_export_dir(out_dir)
+    obs_path = directory / "observations.csv"
+    chg_path = directory / "changes.csv"
+    latest_path = directory / "latest_prices.csv"
+
+    obs_existing = validate_existing_csv(obs_path, OBSERVATIONS_HEADER, read_keys=True)
+    chg_existing = validate_existing_csv(chg_path, CHANGES_HEADER, read_keys=True)
+    validate_existing_csv(latest_path, LATEST_PRICES_HEADER, read_keys=False)
+
+    obs_appended = _export_observations_with_state(session, obs_path, obs_existing)
+    chg_appended = _export_changes_with_state(session, chg_path, chg_existing)
+    latest_rows = _export_latest_prices_to_path(session, latest_path)
+
+    return ExportStats(
+        observations_appended=obs_appended,
+        changes_appended=chg_appended,
+        latest_rows=latest_rows,
+    )

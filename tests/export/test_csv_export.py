@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,7 +18,10 @@ from shop_scraper.export.csv_export import (
     LATEST_PRICES_HEADER,
     OBSERVATIONS_HEADER,
     ExportError,
+    ExportStats,
+    export_all,
     export_changes,
+    export_latest_prices,
     export_observations,
     format_iso_date,
     format_pct_change,
@@ -359,3 +363,146 @@ def test_export_empty_database_writes_headers_and_stays_idempotent(
     assert export_changes(session, out_dir) == 0
     assert (out_dir / "observations.csv").read_bytes() == obs_bytes
     assert (out_dir / "changes.csv").read_bytes() == chg_bytes
+
+
+def test_export_latest_prices_sorted_atomic_and_tracks_active_flag(
+    session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FixedClock(start=datetime(2026, 1, 1, 9, 0, 0, tzinfo=UTC), step=timedelta(seconds=2))
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record("P0010", title="=Formula Pack", brand="Northwind", price_minor=4500),
+            make_record("P0002", title="Wool Socks", brand="Bluefern", price_minor=1250),
+            make_record("P0001", title="Merino Beanie", brand="Northwind", price_minor=1999),
+        ],
+        complete=True,
+        clock=clock,
+    )
+    session.commit()
+
+    replace_calls: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        replace_calls.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr("shop_scraper.export.csv_export.os.replace", spy_replace)
+
+    out_dir = tmp_path / "exports"
+    count = export_latest_prices(session, out_dir)
+    assert count == 3
+    assert len(replace_calls) == 1
+    assert replace_calls[0][1] == out_dir / "latest_prices.csv"
+    assert list(out_dir.glob("*.tmp")) == []
+
+    latest_path = out_dir / "latest_prices.csv"
+    rows = list(csv.reader(io.StringIO(latest_path.read_text(encoding="utf-8"), newline="")))
+    assert rows[0] == list(LATEST_PRICES_HEADER)
+    assert [r[0] for r in rows[1:]] == ["P0001", "P0002", "P0010"]
+    assert rows[3][1] == "'=Formula Pack"
+    assert rows[1][3] == "1999"
+    assert rows[1][4] == "19.99"
+    assert rows[1][7] == "true"
+    assert rows[1][8] == "2026-01-01"
+
+    # Day 2 removes P0002 and updates P0001 price.
+    seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record("P0010", title="=Formula Pack", brand="Northwind", price_minor=4500),
+            make_record("P0001", title="Merino Beanie", brand="Northwind", price_minor=1799),
+        ],
+        complete=True,
+        clock=clock,
+    )
+    session.commit()
+
+    assert export_latest_prices(session, out_dir) == 3
+    rows2 = list(csv.reader(io.StringIO(latest_path.read_text(encoding="utf-8"), newline="")))
+    assert [r[0] for r in rows2[1:]] == ["P0001", "P0002", "P0010"]
+    by_id = {r[0]: r for r in rows2[1:]}
+    assert by_id["P0001"][4] == "17.99"
+    assert by_id["P0001"][7] == "true"
+    assert by_id["P0001"][8] == "2026-01-02"
+    assert by_id["P0002"][7] == "false"
+    assert by_id["P0002"][8] == "2026-01-01"
+
+
+def test_export_all_full_lifecycle_byte_identical_and_prefix_preserved(
+    session: Session,
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock(start=datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC), step=timedelta(seconds=1))
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record("P0002", price_minor=3000),
+            make_record("P0001", price_minor=2000),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    out_dir = tmp_path / "all_exports"
+    stats1 = export_all(session, out_dir)
+    assert stats1 == ExportStats(observations_appended=2, changes_appended=2, latest_rows=2)
+
+    snap1 = {
+        name: (out_dir / name).read_bytes()
+        for name in ("observations.csv", "changes.csv", "latest_prices.csv")
+    }
+
+    # Second call with no new data produces zero appends and byte-identical files.
+    stats_repeat = export_all(session, out_dir)
+    assert stats_repeat == ExportStats(observations_appended=0, changes_appended=0, latest_rows=2)
+    for name, before in snap1.items():
+        assert (out_dir / name).read_bytes() == before
+
+    # Day 2 updates P0001 price.
+    seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record("P0001", price_minor=1600),
+            make_record("P0002", price_minor=3000),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    stats2 = export_all(session, out_dir)
+    assert stats2 == ExportStats(observations_appended=2, changes_appended=1, latest_rows=2)
+    assert (out_dir / "observations.csv").read_bytes().startswith(snap1["observations.csv"])
+    assert (out_dir / "changes.csv").read_bytes().startswith(snap1["changes.csv"])
+    assert (out_dir / "latest_prices.csv").read_bytes() != snap1["latest_prices.csv"]
+
+
+@pytest.mark.parametrize("filename", ["observations.csv", "changes.csv", "latest_prices.csv"])
+def test_export_all_refuses_foreign_header_without_overwriting_any_file(
+    session: Session,
+    tmp_path: Path,
+    filename: str,
+) -> None:
+    seed_day(session, date(2026, 1, 1), [make_record("P0001")])
+    session.commit()
+
+    out_dir = tmp_path / "foreign_check"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    foreign_bytes = b"foreign_a,foreign_b\nfoo,bar\n"
+    target = out_dir / filename
+    target.write_bytes(foreign_bytes)
+
+    with pytest.raises(ExportError, match="header"):
+        export_all(session, out_dir)
+
+    assert target.read_bytes() == foreign_bytes
+    for other in ("observations.csv", "changes.csv", "latest_prices.csv"):
+        if other != filename:
+            assert not (out_dir / other).exists()
