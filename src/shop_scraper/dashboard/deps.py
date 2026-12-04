@@ -31,6 +31,13 @@ def not_found(request: Request) -> Response:
     return render(request, "not_found.html", status_code=404)
 
 
+def wants_fragment(request: Request) -> bool:
+    """True when htmx wants a partial and this is not a history restore."""
+    hx_request = request.headers.get("hx-request", "")
+    restore = request.headers.get("hx-history-restore-request", "")
+    return hx_request == "true" and restore != "true"
+
+
 def display_secrets(settings: Settings) -> tuple[str, ...]:
     """Configured secret values that must be stripped from rendered pages."""
     token = settings.chat_bot_token

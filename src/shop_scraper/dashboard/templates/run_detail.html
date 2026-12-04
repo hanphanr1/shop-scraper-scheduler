@@ -1,5 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Run{% endblock %}
+{% block title %}Run {{ detail.run.id }}{% endblock %}
 {% block content %}
-  <h1>Run</h1>
+  <div class="panel-head">
+    <h1>Run {{ detail.run.id }}</h1>
+    <span class="status status-{{ detail.run.status }}">{{ detail.run.status_label }}</span>
+  </div>
+  <p class="meta">{{ detail.run.trigger }} · {{ detail.run.obs_day }} · {{ detail.run.started_at }}</p>
+  <p class="meta">{{ detail.run.target_url }}</p>
+  <div class="counts">
+    <div class="count"><span>Attempts</span>{{ detail.run.attempts }}</div>
+    <div class="count"><span>Items seen</span>{{ detail.run.items_seen }}</div>
+    <div class="count"><span>Items valid</span>{{ detail.run.items_valid }}</div>
+    <div class="count"><span>Observations inserted</span>{{ detail.run.observations_inserted }}</div>
+    <div class="count"><span>Rejects</span>{{ detail.run.rejects_count }}</div>
+    <div class="count"><span>Changes</span>{{ detail.run.changes_count }}</div>
+    <div class="count"><span>Alerts enqueued</span>{{ detail.run.alerts_enqueued }}</div>
+  </div>
+  {% if detail.run.error_code or detail.run.error_message %}
+  <p class="error-block">{{ detail.run.error_code }} {{ detail.run.error_message }}</p>
+  {% endif %}
+  <h2>Rejects</h2>
+  {% if detail.rejects %}
+  <table>
+    <thead>
+      <tr><th>Product</th><th>Reason</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+      {% for reject in detail.rejects %}
+      <tr>
+        <td>{{ reject.product_id }}</td>
+        <td>{{ reject.reason }}</td>
+        <td>{{ reject.detail }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No rejects.</p>
+  {% endif %}
+  <h2>Changes</h2>
+  {% if detail.changes %}
+  <table>
+    <thead>
+      <tr>
+        <th>Product</th>
+        <th>Title</th>
+        <th>Kind</th>
+        <th>Old price</th>
+        <th>New price</th>
+        <th>Change</th>
+        <th>Stock</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for change in detail.changes %}
+      <tr>
+        <td>{{ change.product_id }}</td>
+        <td>{{ change.title }}</td>
+        <td>{{ change.kind }}</td>
+        <td>{{ change.old_price }}</td>
+        <td>{{ change.new_price }}</td>
+        <td>{{ change.pct_change }}</td>
+        <td>{{ change.old_stock }} {{ change.new_stock }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No changes.</p>
+  {% endif %}
 {% endblock %}

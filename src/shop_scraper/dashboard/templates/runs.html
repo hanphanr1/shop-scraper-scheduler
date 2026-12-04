@@ -1,10 +1,5 @@
 {% extends "base.html" %}
 {% block title %}Runs{% endblock %}
 {% block content %}
-  <section id="runs-region" class="panel">
-    <div class="panel-head">
-      <h1>Runs</h1>
-    </div>
-    <p class="empty">No runs yet.</p>
-  </section>
+  {% include "runs_region.html" %}
 {% endblock %}

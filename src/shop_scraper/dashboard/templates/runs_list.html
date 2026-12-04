@@ -1,0 +1,43 @@
+<div id="runs-list">
+  {% if runs %}
+  <table>
+    <thead>
+      <tr>
+        <th>Run</th>
+        <th>Started</th>
+        <th>Status</th>
+        <th>Trigger</th>
+        <th>Day</th>
+        <th>Seen</th>
+        <th>Valid</th>
+        <th>Rejects</th>
+        <th>Changes</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for run in runs %}
+      <tr>
+        <td><a href="/runs/{{ run.id }}">{{ run.id }}</a></td>
+        <td>{{ run.started_at }}</td>
+        <td><span class="status status-{{ run.status }}">{{ run.status_label }}</span></td>
+        <td>{{ run.trigger }}</td>
+        <td>{{ run.obs_day }}</td>
+        <td>{{ run.items_seen }}</td>
+        <td>{{ run.items_valid }}</td>
+        <td>{{ run.rejects_count }}</td>
+        <td>{{ run.changes_count }}</td>
+        <td>{{ run.error_code }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No runs yet.</p>
+  {% endif %}
+  <nav class="pager" aria-label="Pagination">
+    {% if has_prev %}<a href="{{ prev_href }}">Previous</a>{% endif %}
+    <span class="pager-status">Page {{ page }} of {{ pages }}</span>
+    {% if has_next %}<a href="{{ next_href }}">Next</a>{% endif %}
+  </nav>
+</div>

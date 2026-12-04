@@ -1,0 +1,37 @@
+<section id="runs-region" class="panel">
+  <div class="panel-head">
+    <h1>Runs</h1>
+  </div>
+  <form class="filters" method="get" action="/runs">
+    <label>Status
+      <select name="status">
+        <option value="">Any</option>
+        {% for opt in status_options %}
+        <option value="{{ opt }}"{% if opt == selected_status %} selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Trigger
+      <select name="trigger">
+        <option value="">Any</option>
+        {% for opt in trigger_options %}
+        <option value="{{ opt }}"{% if opt == selected_trigger %} selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>From
+      <input name="from" value="{{ from_day }}" maxlength="10">
+    </label>
+    <label>To
+      <input name="to" value="{{ to_day }}" maxlength="10">
+    </label>
+    <label>Query
+      <input name="q" value="{{ q }}" maxlength="100">
+    </label>
+    <label>Per page
+      <input name="per_page" value="{{ per_page }}" inputmode="numeric" maxlength="3">
+    </label>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+  {% include "runs_list.html" %}
+</section>
