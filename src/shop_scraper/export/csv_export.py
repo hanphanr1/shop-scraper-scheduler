@@ -73,6 +73,11 @@ class ExportError(Exception):
     """Raised when CSV export fails validation or file replacement."""
 
 
+def _os_reason(exc: OSError) -> str:
+    """Return the OS error reason without the filename (which may be an absolute path)."""
+    return exc.strerror or type(exc).__name__
+
+
 @dataclass(frozen=True, slots=True)
 class ExportStats:
     """Row counts produced by ``export_all``."""
@@ -155,7 +160,7 @@ def validate_existing_csv(
     try:
         raw_bytes = path.read_bytes()
     except OSError as exc:
-        raise ExportError(f"failed to read existing CSV {path.name}: {exc}") from None
+        raise ExportError(f"failed to read existing CSV {path.name}: {_os_reason(exc)}") from None
 
     if not raw_bytes:
         raise ExportError(f"existing CSV {path.name} is empty (missing header)")
@@ -217,7 +222,7 @@ def _atomic_write_bytes(target_path: Path, payload: bytes) -> None:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
-        raise ExportError(f"failed to write CSV {target_path.name}: {exc}") from None
+        raise ExportError(f"failed to write CSV {target_path.name}: {_os_reason(exc)}") from None
 
 
 def _ensure_export_dir(out_dir: Path | str) -> Path:
@@ -227,7 +232,7 @@ def _ensure_export_dir(out_dir: Path | str) -> Path:
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise ExportError(f"failed to create export directory: {exc}") from None
+        raise ExportError(f"failed to create export directory: {_os_reason(exc)}") from None
     return directory
 
 

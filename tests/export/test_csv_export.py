@@ -506,3 +506,37 @@ def test_export_all_refuses_foreign_header_without_overwriting_any_file(
     for other in ("observations.csv", "changes.csv", "latest_prices.csv"):
         if other != filename:
             assert not (out_dir / other).exists()
+
+
+def test_export_write_failure_raises_export_error_without_absolute_paths(
+    session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_day(session, date(2026, 1, 1), [make_record("P0001")])
+    session.commit()
+    out_dir = tmp_path / "exports"
+
+    def failing_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        raise PermissionError(13, "Permission denied", str(dst))
+
+    monkeypatch.setattr("shop_scraper.export.csv_export.os.replace", failing_replace)
+
+    with pytest.raises(ExportError) as exc_info:
+        export_all(session, out_dir)
+
+    message = str(exc_info.value)
+    assert "observations.csv" in message
+    assert "Permission denied" in message
+    assert str(tmp_path) not in message
+    assert exc_info.value.__cause__ is None
+    assert list(out_dir.glob("*.tmp")) == []
+    assert not (out_dir / "observations.csv").exists()
+
+
+def test_export_dir_creation_failure_does_not_echo_path(tmp_path: Path, session: Session) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_bytes(b"")
+    with pytest.raises(ExportError) as exc_info:
+        export_all(session, blocker / "nested")
+    assert str(tmp_path) not in str(exc_info.value)
