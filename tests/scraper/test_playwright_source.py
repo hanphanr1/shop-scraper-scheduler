@@ -1,14 +1,20 @@
-"""Unit tests for PlaywrightSource loop decisions and same-origin route guard (no browser)."""
+"""Tests for PlaywrightSource loop decisions, same-origin routes, and WebSockets."""
 
 from __future__ import annotations
 
 import random
+import socket
+import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from shop_scraper.config import Settings
+from shop_scraper.localserver import serve_in_thread
 from shop_scraper.scraper import playwright_source as pw_mod
 from shop_scraper.scraper._url import extract_origin
 from shop_scraper.scraper.playwright_source import (
@@ -472,6 +478,9 @@ def test_playwright_source_blocks_service_workers_on_context_creation(
         def route(self, pattern: str, handler: object) -> None:
             _ = (pattern, handler)
 
+        def route_web_socket(self, url: object, handler: object) -> None:
+            _ = (url, handler)
+
         def add_init_script(self, script: str) -> None:
             _ = script
 
@@ -514,3 +523,62 @@ def test_playwright_source_blocks_service_workers_on_context_creation(
         "user_agent": settings.user_agent,
         "service_workers": "block",
     }
+
+
+@pytest.mark.browser
+def test_playwright_source_foreign_websocket_receives_no_connections(tmp_path: Path) -> None:
+    accepted: list[object] = []
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.05)
+    foreign_port = int(listener.getsockname()[1])
+    stop = threading.Event()
+
+    def _accept_loop() -> None:
+        while not stop.is_set():
+            try:
+                conn, addr = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            accepted.append(addr)
+            conn.close()
+
+    thread = threading.Thread(target=_accept_loop, name="foreign-ws-listener", daemon=True)
+    thread.start()
+    page_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @page_app.get("/")
+    def index() -> HTMLResponse:
+        return HTMLResponse("<!doctype html><html><body><p>catalogue</p></body></html>")
+
+    try:
+        with serve_in_thread(page_app) as base:
+            shop_settings = Settings(
+                database_url=f"sqlite:///{tmp_path / 'ws.db'}",
+                data_dir=tmp_path / "data",
+                export_dir=tmp_path / "exports",
+                target_url=f"{base}/",
+                min_interval_seconds=0.0,
+                nav_timeout_seconds=5.0,
+                element_timeout_seconds=2.0,
+                pass_timeout_seconds=5.0,
+            )
+            with PlaywrightSource(shop_settings, sleep=lambda _seconds: None) as source:
+                page = source._ensure_browser()
+                page.goto(base + "/", wait_until="domcontentloaded", timeout=5000)
+                page.evaluate(
+                    "(url) => { try { return new WebSocket(url).readyState; }"
+                    " catch (err) { return String(err); } }",
+                    f"ws://127.0.0.1:{foreign_port}/socket",
+                )
+                page.wait_for_timeout(400)
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(timeout=1.0)
+
+    assert accepted == []

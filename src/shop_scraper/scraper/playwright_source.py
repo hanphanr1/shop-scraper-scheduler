@@ -17,6 +17,7 @@ from playwright.sync_api import (
     Page,
     Playwright,
     Route,
+    WebSocketRoute,
     sync_playwright,
 )
 from playwright.sync_api import (
@@ -435,6 +436,18 @@ class PlaywrightSource:
             except PlaywrightError:
                 return
 
+    def _handle_web_socket(self, websocket: WebSocketRoute) -> None:
+        """Close WebSocket connections whose origin is not the configured target."""
+        if is_same_origin_request(websocket.url, self._allowed_origin):
+            try:
+                websocket.connect_to_server()
+            except PlaywrightError:
+                with contextlib.suppress(PlaywrightError):
+                    websocket.close()
+            return
+        with contextlib.suppress(PlaywrightError):
+            websocket.close()
+
     def _ensure_browser(self) -> Page:
         if self._page is not None:
             return self._page
@@ -447,6 +460,7 @@ class PlaywrightSource:
                 service_workers="block",
             )
             context.route("**/*", self._handle_route)
+            context.route_web_socket(lambda _url: True, self._handle_web_socket)
             for script in self._init_scripts:
                 context.add_init_script(script)
             page = context.new_page()
