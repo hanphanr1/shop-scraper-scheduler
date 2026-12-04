@@ -344,7 +344,7 @@ def test_run_once_export_failure_records_error_without_losing_stored_data(
         _StubSource([RenderedPage(html=html, final_url=settings.target_url)]),
     )
     summary = run_once(deps, RunTrigger.CLI)
-    assert summary.status == RunStatus.FAILED
+    assert summary.status == RunStatus.SUCCESS
     assert summary.error_code == "export_failed"
     assert summary.observations_inserted == 2
 
@@ -356,7 +356,34 @@ def test_run_once_export_failure_records_error_without_losing_stored_data(
         assert len(db.scalars(select(Change)).all()) == 2
         run_row = db.get(Run, summary.run_id)
         assert run_row is not None
+        assert run_row.status == RunStatus.SUCCESS.value
         assert run_row.error_code == "export_failed"
+
+    # Partial scrape + export failure preserves PARTIAL status and sets error_code=export_failed.
+    partial_items = [
+        _sample_products()[0].to_api_dict(),
+        _sample_products()[1].to_api_dict(omit_price=True),
+    ]
+    partial_html = render_catalogue(partial_items, date(2026, 1, 2), complete=True)
+    fast_settings = settings.model_copy(
+        update={
+            "max_attempts": 1,
+            "min_interval_seconds": 0.0,
+        }
+    )
+    deps_partial = _make_deps(
+        fast_settings,
+        engine,
+        _StubSource([RenderedPage(html=partial_html, final_url=fast_settings.target_url)]),
+    )
+    partial_summary = run_once(deps_partial, RunTrigger.CLI)
+    assert partial_summary.status == RunStatus.PARTIAL
+    assert partial_summary.error_code == "export_failed"
+    with make_session_factory(engine)() as db:
+        partial_row = db.get(Run, partial_summary.run_id)
+        assert partial_row is not None
+        assert partial_row.status == RunStatus.PARTIAL.value
+        assert partial_row.error_code == "export_failed"
 
 
 def test_run_once_robots_disallow_fails_without_calling_source(
@@ -572,7 +599,7 @@ def test_pipeline_error_message_and_repr_never_leak_secrets(
 
     summary = run_once(deps, RunTrigger.CLI)
     assert summary.status == RunStatus.FAILED
-    assert summary.error_code == "scrape_failed"
+    assert summary.error_code == "unexpected_error"
     assert summary.error_message is not None
     assert secret_token not in summary.error_message
     assert secret_dsn_pass not in summary.error_message
@@ -608,3 +635,76 @@ def test_store_records_uses_snapshot_for_default_seed(settings: Settings, engine
     summary = run_once(deps, RunTrigger.CLI)
     assert summary.status == RunStatus.SUCCESS
     assert summary.observations_inserted == len(day0)
+
+
+def test_run_once_unexpected_error_in_store_records_finalizes_run_and_releases_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    engine: Engine,
+) -> None:
+    import shop_scraper.pipeline.run as run_mod
+
+    secret = "synth-m1-store-secret-999"
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        data_dir=tmp_path / "data",
+        export_dir=tmp_path / "exports",
+        target_url="http://127.0.0.1:8611/",
+        chat_base_url="http://127.0.0.1:8612",
+        chat_bot_token=SecretStr(secret),
+        chat_id="1001",
+    )
+    html = render_catalogue(_sample_products(), date(2026, 1, 1), complete=True)
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError(f"db exploded /bot{secret}/sendMessage")
+
+    monkeypatch.setattr(run_mod, "store_records", _boom)
+
+    deps = _make_deps(
+        settings,
+        engine,
+        _StubSource([RenderedPage(html=html, final_url=settings.target_url)]),
+    )
+    summary = run_once(deps, RunTrigger.CLI)
+    assert summary.status == RunStatus.FAILED
+    assert summary.error_code == "unexpected_error"
+    assert summary.error_message is not None
+    assert secret not in summary.error_message
+
+    # Lock must be released and immediately re-acquirable.
+    with RunLock(settings.data_dir / "run.lock") as lock:
+        assert lock.locked
+
+    # Run row must be finalized as failed with finished_at and zero partial data.
+    with make_session_factory(engine)() as db:
+        run_row = db.get(Run, summary.run_id)
+        assert run_row is not None
+        assert run_row.status == RunStatus.FAILED.value
+        assert run_row.error_code == "unexpected_error"
+        assert run_row.error_message is not None
+        assert secret not in run_row.error_message
+        assert run_row.finished_at is not None
+        assert db.scalars(select(Product)).all() == []
+        assert db.scalars(select(Observation)).all() == []
+        assert db.scalars(select(Change)).all() == []
+        assert db.scalars(select(Reject)).all() == []
+        assert db.scalars(select(Alert)).all() == []
+
+    # Same behavior via dashboard trigger path.
+    done = threading.Event()
+    triggered: list[RunSummary] = []
+    trigger = make_run_trigger(
+        deps,
+        on_complete=lambda s: (triggered.append(s), done.set()),
+    )
+    assert trigger() == TriggerOutcome.STARTED
+    assert done.wait(timeout=5.0)
+    assert len(triggered) == 1
+    assert triggered[0].status == RunStatus.FAILED
+    assert triggered[0].error_code == "unexpected_error"
+    with make_session_factory(engine)() as db:
+        dash_row = db.get(Run, triggered[0].run_id)
+        assert dash_row is not None
+        assert dash_row.status == RunStatus.FAILED.value
+        assert dash_row.finished_at is not None

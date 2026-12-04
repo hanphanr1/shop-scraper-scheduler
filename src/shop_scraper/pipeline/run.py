@@ -27,7 +27,7 @@ from shop_scraper.alerts.rules import enqueue_alerts
 from shop_scraper.clock import Clock, SystemClock
 from shop_scraper.config import Settings
 from shop_scraper.db.models import Run
-from shop_scraper.export.csv_export import ExportError, ExportStats, export_all
+from shop_scraper.export.csv_export import ExportStats, export_all
 from shop_scraper.logging_setup import redact
 from shop_scraper.netguard import require_allowed_host
 from shop_scraper.pipeline.lock import RunLock, RunLockBusy
@@ -229,8 +229,9 @@ def _run_once_locked(deps: PipelineDeps, trigger: RunTrigger) -> RunSummary:
         session.commit()
         run_id = run.id
 
-    # Step 4: robots gate -> scrape -> parse -> validate (Playwright launches lazily).
+    # Steps 4-7: wrapped so any unexpected error finalizes the run row as failed.
     try:
+        # Step 4: robots gate -> scrape -> parse -> validate (Playwright launches lazily).
         with deps.source_factory() as source:
             scrape_result = scrape_catalogue(
                 source,
@@ -239,21 +240,144 @@ def _run_once_locked(deps: PipelineDeps, trigger: RunTrigger) -> RunSummary:
                 sleep=deps.sleep,
                 rng=deps.rng,
             )
+
+        preliminary_status, err_code, err_msg = _classify_scrape_outcome(scrape_result)
+        if err_msg is not None:
+            err_msg = sanitize_pipeline_error(err_msg, deps.settings)
+
+        items_seen = len(scrape_result.records) + len(scrape_result.rejects)
+        items_valid = 0
+        observations_inserted = 0
+        rejects_count = len(scrape_result.rejects)
+        changes_count = 0
+        alerts_enqueued = 0
+        effective_obs_day: date | None = scrape_result.obs_day
+
+        # Step 5: single transaction for ingest, change detection, and alert enqueueing.
+        with deps.session_factory() as session:
+            try:
+                db_run = session.get(Run, run_id)
+                if db_run is None:  # pragma: no cover - defensive
+                    raise RuntimeError("run row disappeared during pipeline execution")
+
+                should_ingest = bool(
+                    scrape_result.records
+                    or scrape_result.rejects
+                    or preliminary_status == RunStatus.SUCCESS
+                )
+                if should_ingest:
+                    if effective_obs_day is None:
+                        effective_obs_day = started_at.date()
+                    ingest_stats = store_records(
+                        session,
+                        db_run,
+                        effective_obs_day,
+                        scrape_result.records,
+                        scrape_result.rejects,
+                        deps.clock,
+                    )
+                    items_valid = len(ingest_stats.seen_product_ids)
+                    observations_inserted = len(ingest_stats.inserted_ids)
+                    rejects_count = ingest_stats.rejects_count
+
+                    if rejects_count > 0:
+                        if items_valid > 0:
+                            preliminary_status = RunStatus.PARTIAL
+                        else:
+                            preliminary_status = RunStatus.FAILED
+                            err_code = err_code or "no_valid_records"
+                            err_msg = err_msg or "no valid product records extracted"
+
+                    changes = detect_changes(
+                        session,
+                        db_run,
+                        ingest_stats.inserted_ids,
+                        complete=(preliminary_status == RunStatus.SUCCESS),
+                        clock=deps.clock,
+                    )
+                    changes_count = len(changes)
+                    alerts_enqueued = enqueue_alerts(session, changes, deps.settings, deps.clock)
+
+                db_run.obs_day = effective_obs_day
+                db_run.attempts = scrape_result.attempts
+                db_run.items_seen = items_seen
+                db_run.items_valid = items_valid
+                db_run.observations_inserted = observations_inserted
+                db_run.rejects_count = rejects_count
+                db_run.changes_count = changes_count
+                db_run.alerts_enqueued = alerts_enqueued
+                # Commit stored data and enqueued alerts BEFORE export and alert dispatch sleeps.
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+
+        final_status = preliminary_status
+        final_error_code = err_code
+        final_error_message = err_msg
+        export_stats = ExportStats(observations_appended=0, changes_appended=0, latest_rows=0)
+        dispatch_stats = DispatchStats()
+
+        # Step 6: export CSVs and dispatch due alerts without mutating Step 5 data on failure.
+        if preliminary_status != RunStatus.FAILED:
+            with deps.session_factory() as session:
+                try:
+                    export_stats = export_all(session, deps.settings.export_dir)
+                except Exception as exc:
+                    _LOGGER.exception("pipeline export failed run_id=%d", run_id)
+                    final_error_code = "export_failed"
+                    final_error_message = sanitize_pipeline_error(
+                        str(exc) or type(exc).__name__,
+                        deps.settings,
+                    )
+
+            if deps.settings.alerts_enabled and deps.chat_client is not None:
+                with deps.session_factory() as session:
+                    try:
+                        dispatch_stats = dispatch_alerts_committed(
+                            session,
+                            deps.chat_client,
+                            deps.settings,
+                            deps.clock,
+                            deps.rng,
+                            sleep=deps.sleep,
+                        )
+                    except Exception:
+                        session.rollback()
+                        _LOGGER.exception("pipeline alert dispatch failed run_id=%d", run_id)
+
+        # Step 7: finalise run status and timestamp.
+        finished_at = deps.clock.now()
+        with deps.session_factory() as session:
+            try:
+                db_run = session.get(Run, run_id)
+                if db_run is not None:
+                    db_run.status = final_status.value
+                    db_run.error_code = final_error_code
+                    db_run.error_message = final_error_message
+                    db_run.finished_at = finished_at
+                    session.commit()
+            except Exception:
+                session.rollback()
+                raise
     except Exception as exc:
-        _LOGGER.exception("pipeline scrape failed run_id=%d", run_id)
+        _LOGGER.exception("pipeline run failed unexpectedly run_id=%d", run_id)
         safe_msg = sanitize_pipeline_error(
             f"{type(exc).__name__}: {exc}",
             deps.settings,
         )
         finished_at = deps.clock.now()
-        with deps.session_factory() as session:
-            db_run = session.get(Run, run_id)
-            if db_run is not None:
-                db_run.status = RunStatus.FAILED.value
-                db_run.error_code = "scrape_failed"
-                db_run.error_message = safe_msg
-                db_run.finished_at = finished_at
-                session.commit()
+        try:
+            with deps.session_factory() as recovery:
+                db_run = recovery.get(Run, run_id)
+                if db_run is not None:
+                    db_run.status = RunStatus.FAILED.value
+                    db_run.error_code = "unexpected_error"
+                    db_run.error_message = safe_msg
+                    db_run.finished_at = finished_at
+                    recovery.commit()
+        except Exception:  # pragma: no cover - defensive
+            _LOGGER.exception("failed to persist unexpected_error state for run_id=%d", run_id)
         return RunSummary(
             run_id=run_id,
             trigger=trigger,
@@ -274,122 +398,9 @@ def _run_once_locked(deps: PipelineDeps, trigger: RunTrigger) -> RunSummary:
             observations_exported=0,
             changes_exported=0,
             latest_exported=0,
-            error_code="scrape_failed",
+            error_code="unexpected_error",
             error_message=safe_msg,
         )
-
-    preliminary_status, err_code, err_msg = _classify_scrape_outcome(scrape_result)
-    if err_msg is not None:
-        err_msg = sanitize_pipeline_error(err_msg, deps.settings)
-
-    items_seen = len(scrape_result.records) + len(scrape_result.rejects)
-    items_valid = 0
-    observations_inserted = 0
-    rejects_count = len(scrape_result.rejects)
-    changes_count = 0
-    alerts_enqueued = 0
-    effective_obs_day: date | None = scrape_result.obs_day
-
-    # Step 5: single transaction for ingest, change detection, and alert enqueueing.
-    with deps.session_factory() as session:
-        db_run = session.get(Run, run_id)
-        if db_run is None:  # pragma: no cover - defensive
-            raise RuntimeError("run row disappeared during pipeline execution")
-
-        should_ingest = bool(
-            scrape_result.records
-            or scrape_result.rejects
-            or preliminary_status == RunStatus.SUCCESS
-        )
-        if should_ingest:
-            if effective_obs_day is None:
-                effective_obs_day = started_at.date()
-            ingest_stats = store_records(
-                session,
-                db_run,
-                effective_obs_day,
-                scrape_result.records,
-                scrape_result.rejects,
-                deps.clock,
-            )
-            items_valid = len(ingest_stats.seen_product_ids)
-            observations_inserted = len(ingest_stats.inserted_ids)
-            rejects_count = ingest_stats.rejects_count
-
-            if rejects_count > 0:
-                if items_valid > 0:
-                    preliminary_status = RunStatus.PARTIAL
-                else:
-                    preliminary_status = RunStatus.FAILED
-                    err_code = err_code or "no_valid_records"
-                    err_msg = err_msg or "no valid product records extracted"
-
-            changes = detect_changes(
-                session,
-                db_run,
-                ingest_stats.inserted_ids,
-                complete=(preliminary_status == RunStatus.SUCCESS),
-                clock=deps.clock,
-            )
-            changes_count = len(changes)
-            alerts_enqueued = enqueue_alerts(session, changes, deps.settings, deps.clock)
-
-        db_run.obs_day = effective_obs_day
-        db_run.attempts = scrape_result.attempts
-        db_run.items_seen = items_seen
-        db_run.items_valid = items_valid
-        db_run.observations_inserted = observations_inserted
-        db_run.rejects_count = rejects_count
-        db_run.changes_count = changes_count
-        db_run.alerts_enqueued = alerts_enqueued
-        # Commit stored data and enqueued alerts BEFORE export and alert dispatch sleeps.
-        session.commit()
-
-    final_status = preliminary_status
-    final_error_code = err_code
-    final_error_message = err_msg
-    export_stats = ExportStats(observations_appended=0, changes_appended=0, latest_rows=0)
-    dispatch_stats = DispatchStats()
-
-    # Step 6: export CSVs and dispatch due alerts without mutating Step 5 data on failure.
-    if preliminary_status != RunStatus.FAILED:
-        with deps.session_factory() as session:
-            try:
-                export_stats = export_all(session, deps.settings.export_dir)
-            except (ExportError, Exception) as exc:
-                _LOGGER.exception("pipeline export failed run_id=%d", run_id)
-                final_status = RunStatus.FAILED
-                final_error_code = "export_failed"
-                final_error_message = sanitize_pipeline_error(
-                    str(exc) or type(exc).__name__,
-                    deps.settings,
-                )
-
-        if deps.settings.alerts_enabled and deps.chat_client is not None:
-            with deps.session_factory() as session:
-                try:
-                    dispatch_stats = dispatch_alerts_committed(
-                        session,
-                        deps.chat_client,
-                        deps.settings,
-                        deps.clock,
-                        deps.rng,
-                        sleep=deps.sleep,
-                    )
-                except Exception:
-                    session.rollback()
-                    _LOGGER.exception("pipeline alert dispatch failed run_id=%d", run_id)
-
-    # Step 7: finalise run status and timestamp.
-    finished_at = deps.clock.now()
-    with deps.session_factory() as session:
-        db_run = session.get(Run, run_id)
-        if db_run is not None:
-            db_run.status = final_status.value
-            db_run.error_code = final_error_code
-            db_run.error_message = final_error_message
-            db_run.finished_at = finished_at
-            session.commit()
 
     _LOGGER.info(
         "run finished run_id=%d trigger=%s status=%s attempts=%d valid=%d "

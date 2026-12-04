@@ -142,10 +142,12 @@ def _format_run_summary_line(summary: RunSummary) -> str:
     return " ".join(parts)
 
 
-def _exit_code_for_status(status: RunStatus) -> int:
-    if status == RunStatus.SUCCESS:
+def _exit_code_for_summary(summary: RunSummary) -> int:
+    if summary.error_code == "export_failed":
+        return EXIT_FAILED
+    if summary.status == RunStatus.SUCCESS:
         return EXIT_SUCCESS
-    if status == RunStatus.PARTIAL:
+    if summary.status == RunStatus.PARTIAL:
         return EXIT_PARTIAL
     return EXIT_FAILED
 
@@ -319,7 +321,7 @@ def _cmd_run_once(args: argparse.Namespace) -> int:
             return EXIT_LOCK_BUSY
 
     print(_format_run_summary_line(summary))
-    return _exit_code_for_status(summary.status)
+    return _exit_code_for_summary(summary)
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
