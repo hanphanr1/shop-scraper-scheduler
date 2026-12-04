@@ -32,10 +32,21 @@ up: ## Build and start the Docker Compose stack
 down: ## Stop and remove the Docker Compose stack
 	docker compose down
 
-demo: up ## Start Compose stack, wait for health, export CSVs, print dashboard URL
+demo: up ## Start Compose stack, wait for health, run scrape, copy CSVs, print dashboard URL
 	@curl -fsS http://127.0.0.1:8610/healthz >/dev/null
 	@mkdir -p exports
-	@docker compose exec -T app shop-scraper export
+	@rc=3; \
+	for attempt in 1 2 3 4 5 6; do \
+		rc=0; \
+		docker compose exec -T app shop-scraper run-once || rc=$$?; \
+		if [ "$$rc" -eq 0 ]; then break; fi; \
+		if [ "$$rc" -ne 3 ]; then exit "$$rc"; fi; \
+		if [ "$$attempt" -lt 6 ]; then sleep 5; fi; \
+	done; \
+	if [ "$$rc" -ne 0 ]; then \
+		echo "run-once remained lock-busy after retries" >&2; \
+		exit "$$rc"; \
+	fi
 	@docker compose cp app:/app/exports/. ./exports/
 	@echo "Dashboard: http://127.0.0.1:8610"
 	@echo "Demo shop: http://127.0.0.1:8611"

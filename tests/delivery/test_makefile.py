@@ -90,7 +90,13 @@ def test_makefile_delivery_recipes_match_plan_contract() -> None:
     assert "up" in demo_prereqs
     assert "http://127.0.0.1:8610/healthz" in demo_recipe
     assert "http://127.0.0.1:8610" in demo_recipe
+    assert "shop-scraper export" not in demo_recipe
+    assert "docker compose exec -T app shop-scraper run-once" in demo_recipe
     assert "docker compose cp" in demo_recipe
+    assert demo_recipe.index("docker compose exec -T app shop-scraper run-once") < (
+        demo_recipe.index("docker compose cp")
+    )
+    assert "-ne 3" in demo_recipe or "-eq 3" in demo_recipe
     assert "exports" in demo_recipe
 
     integ_recipe = "\n".join(targets["test-integration"][1])
@@ -119,3 +125,69 @@ def test_make_help_lists_all_required_targets() -> None:
     listed = {line.strip().split()[0] for line in result.stdout.splitlines() if line.strip()}
     missing = set(REQUIRED_TARGETS) - listed
     assert not missing, f"make help output missing targets: {sorted(missing)}"
+
+
+def test_make_demo_dry_run_shell_syntax_is_valid() -> None:
+    dry_run = subprocess.run(
+        ["make", "-n", "demo"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "shop-scraper export" not in dry_run.stdout
+    assert "docker compose exec -T app shop-scraper run-once" in dry_run.stdout
+    syntax = subprocess.run(
+        ["sh", "-n"],
+        input=dry_run.stdout,
+        capture_output=True,
+        text=True,
+    )
+    assert syntax.returncode == 0, f"Invalid shell syntax in make demo:\n{syntax.stderr}"
+
+
+def test_make_demo_run_once_retry_loop_behaviour() -> None:
+    dry_run = subprocess.run(
+        ["make", "-n", "demo"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    # Extract the retry loop block between 'mkdir -p exports' and 'docker compose cp'.
+    lines = dry_run.stdout.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("rc="))
+    end = next(i for i, line in enumerate(lines) if "docker compose cp" in line)
+    loop_script = "\n".join(lines[start:end])
+
+    def run_loop(exit_codes: list[int]) -> subprocess.CompletedProcess[str]:
+        codes_str = " ".join(str(code) for code in exit_codes)
+        harness = (
+            f'CODES="{codes_str}"\n'
+            "CALLS=0\n"
+            "sleep() { :; }\n"
+            "docker() {\n"
+            "  CALLS=$((CALLS + 1))\n"
+            "  set -- $CODES\n"
+            '  code="${1:-0}"\n'
+            '  if [ $# -gt 1 ]; then shift; CODES="$*"; fi\n'
+            '  return "$code"\n'
+            "}\n"
+            f"{loop_script}\n"
+            'echo "CALLS=$CALLS"\n'
+        )
+        return subprocess.run(["sh", "-c", harness], capture_output=True, text=True)
+
+    # Retries lock-busy (3) until run-once succeeds (0).
+    res_ok = run_loop([3, 3, 0])
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert "CALLS=3" in res_ok.stdout
+
+    # Fails with exit 3 when lock stays busy across all attempts.
+    res_busy = run_loop([3, 3, 3, 3, 3, 3])
+    assert res_busy.returncode == 3
+    assert "lock-busy" in res_busy.stderr
+
+    # Fails fast on non-3 exit codes without retrying.
+    res_partial = run_loop([4, 0])
+    assert res_partial.returncode == 4
