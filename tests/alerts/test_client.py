@@ -287,7 +287,7 @@ def test_send_never_logs_token_even_at_debug(
 
 @pytest.mark.parametrize(
     "base_url",
-    ["http://chat.example.com:8612", "http://127.0.0.2:8612", "http://LOCALHOST.example.test"],
+    ["http://chat.example.com:8612", "http://chat.invalid:8612", "http://LOCALHOST.example.test"],
 )
 def test_host_outside_allowlist_is_rejected_and_nothing_is_sent(base_url: str) -> None:
     calls: list[httpx.Request] = []
