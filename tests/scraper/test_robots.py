@@ -107,17 +107,68 @@ def test_robots_gate_network_errors_are_unavailable(
     assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_unavailable")
 
 
-def test_robots_gate_handles_invalid_crawl_delay_safely() -> None:
+@pytest.mark.parametrize("raw_delay", ["-5", "abc", "9" * 400, "9" * 5000, "99999"])
+def test_robots_gate_conservatively_denies_unsupported_crawl_delay(raw_delay: str) -> None:
+    body = f"User-agent: *\nAllow: /\nCrawl-delay: {raw_delay}\n"
+
     def handler(request: httpx.Request) -> httpx.Response:
         _ = request
-        return httpx.Response(200, text="User-agent: *\nAllow: /\nCrawl-delay: -5\n")
+        return httpx.Response(200, text=body)
 
     with _client_with_handler(handler) as client:
         gate = RobotsGate(client, USER_AGENT, timeout=5.0)
         decision = gate.check(TARGET_URL)
 
-    assert decision.allowed is True
-    assert decision.crawl_delay is None
+    assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_disallowed")
+
+
+@pytest.mark.parametrize("digits", [400, 5000])
+def test_robots_gate_oversized_crawl_delay_next_to_disallow_respects_disallow(digits: int) -> None:
+    huge = "9" * digits
+    body = f"User-agent: *\nCrawl-delay: {huge}\nDisallow: /\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(200, text=body)
+
+    with _client_with_handler(handler) as client:
+        gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        decision = gate.check(TARGET_URL)
+
+    assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_disallowed")
+
+
+def test_robots_gate_oversized_request_rate_next_to_disallow_does_not_raise() -> None:
+    huge = "9" * 5000
+    body = f"User-agent: *\nRequest-rate: {huge}/{huge}\nDisallow: /\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(200, text=body)
+
+    with _client_with_handler(handler) as client:
+        gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        decision = gate.check(TARGET_URL)
+
+    assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_disallowed")
+
+
+def test_robots_gate_ignores_oversized_crawl_delay_for_other_user_agent() -> None:
+    huge = "9" * 5000
+    body = (
+        f"User-agent: OtherBot\nCrawl-delay: {huge}\nDisallow: /\n\n"
+        "User-agent: *\nAllow: /\nCrawl-delay: 2\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(200, text=body)
+
+    with _client_with_handler(handler) as client:
+        gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        decision = gate.check(TARGET_URL)
+
+    assert decision == RobotsDecision(allowed=True, crawl_delay=2.0, reason="allowed")
 
 
 def test_robots_gate_rejects_malformed_and_userinfo_urls() -> None:

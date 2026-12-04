@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Final
 from urllib.robotparser import RobotFileParser
@@ -12,8 +13,9 @@ import httpx
 from shop_scraper.scraper._url import origin_base_url, validate_http_url
 
 _MAX_ROBOTS_CHARS: Final[int] = 512_000
-_MAX_CRAWL_DELAY_CHARS: Final[int] = 32
-_MAX_CRAWL_DELAY_SECONDS: Final[float] = 3600.0
+_MAX_CRAWL_DELAY_SECONDS: Final[int] = 3600
+_ASCII_CRAWL_DELAY_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{1,4}\Z")
+_ASCII_REQUEST_RATE_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{1,6}/[0-9]{1,6}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,30 +28,139 @@ class RobotsDecision:
 
 
 def _parse_crawl_delay(raw: object) -> float | None:
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        value = float(raw)
-    elif isinstance(raw, str):
+    if isinstance(raw, int):
+        if raw < 0 or raw > _MAX_CRAWL_DELAY_SECONDS:
+            return None
+        return float(raw)
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or raw < 0.0 or raw > _MAX_CRAWL_DELAY_SECONDS:
+            return None
+        return raw
+    if isinstance(raw, str):
         cleaned = raw.strip()
-        if not cleaned or len(cleaned) > _MAX_CRAWL_DELAY_CHARS:
+        if _ASCII_CRAWL_DELAY_RE.match(cleaned) is None:
             return None
-        try:
-            value = float(cleaned)
-        except ValueError:
+        parsed = int(cleaned)
+        if parsed > _MAX_CRAWL_DELAY_SECONDS:
             return None
-    else:
-        return None
+        return float(parsed)
+    return None
 
-    if not math.isfinite(value) or value < 0.0:
-        return None
-    return min(value, _MAX_CRAWL_DELAY_SECONDS)
+
+def _agent_matches(agent_token: str, user_agent: str) -> tuple[bool, bool]:
+    """Return (is_wildcard, is_specific_match) following urllib.robotparser semantics."""
+    token = agent_token.strip().lower()
+    if not token:
+        return False, False
+    if token == "*":
+        return True, False
+    ua_head = user_agent.split("/")[0].lower()
+    return False, token in ua_head
+
+
+def _preprocess_robots_lines(
+    lines: list[str],
+    user_agent: str,
+) -> tuple[list[str], bool]:
+    """Validate numeric robots directives before RobotFileParser to prevent DoS/overflow.
+
+    Returns (sanitized_lines, unsupported_crawl_delay_applies).
+    Any Crawl-delay outside ASCII integer 0..3600 (or malformed) is omitted from the lines
+    fed to RobotFileParser so Disallow/Allow rules are still parsed safely, while recording
+    whether an unsupported Crawl-delay applied to this user-agent.
+    """
+    sanitized: list[str] = []
+    state = 0  # 0=start, 1=user-agent header, 2=rules
+    group_has_wildcard = False
+    group_has_specific = False
+
+    has_specific_group = False
+    specific_bad_delay = False
+    wildcard_bad_delay = False
+
+    def _reset_group() -> None:
+        nonlocal state, group_has_wildcard, group_has_specific
+        state = 0
+        group_has_wildcard = False
+        group_has_specific = False
+
+    for raw_line in lines:
+        if not raw_line:
+            _reset_group()
+            sanitized.append(raw_line)
+            continue
+
+        stripped = raw_line.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+
+        parts = stripped.split(":", 1)
+        if len(parts) != 2:
+            sanitized.append(raw_line)
+            continue
+
+        directive = parts[0].strip().lower()
+        value = parts[1].strip()
+
+        if directive == "user-agent":
+            if state == 2:
+                _reset_group()
+            is_wild, is_spec = _agent_matches(value, user_agent)
+            if is_wild:
+                group_has_wildcard = True
+            if is_spec:
+                group_has_specific = True
+                has_specific_group = True
+            state = 1
+            sanitized.append(raw_line)
+            continue
+
+        if directive in {"allow", "disallow"}:
+            if state != 0:
+                state = 2
+            sanitized.append(raw_line)
+            continue
+
+        if directive == "crawl-delay":
+            if state != 0:
+                state = 2
+                if (
+                    _ASCII_CRAWL_DELAY_RE.match(value) is not None
+                    and int(value) <= _MAX_CRAWL_DELAY_SECONDS
+                ):
+                    sanitized.append(f"Crawl-delay: {value}")
+                else:
+                    if group_has_specific:
+                        specific_bad_delay = True
+                    if group_has_wildcard:
+                        wildcard_bad_delay = True
+            continue
+
+        if directive == "request-rate":
+            if state != 0:
+                state = 2
+                if _ASCII_REQUEST_RATE_RE.match(value) is not None:
+                    sanitized.append(f"Request-rate: {value}")
+            continue
+
+        sanitized.append(raw_line)
+
+    unsupported_applies = specific_bad_delay if has_specific_group else wildcard_bad_delay
+    return sanitized, unsupported_applies
 
 
 class RobotsGate:
-    """Fetches and evaluates <origin>/robots.txt using an injected httpx.Client."""
+    """Fetches and evaluates <origin>/robots.txt using an injected httpx.Client.
+
+    Conservative policy:
+    - 404 -> allowed (no robots.txt).
+    - Network error, timeout, redirect, or non-200/404 status -> disallowed (robots_unavailable).
+    - Disallow match -> disallowed (robots_disallowed).
+    - Unsupported or oversized Crawl-delay (> 3600 s or non-integer) for the matching
+      user-agent group -> disallowed (robots_disallowed) rather than ignoring the directive.
+    """
 
     def __init__(
         self,
@@ -101,17 +212,28 @@ class RobotsGate:
             )
 
         body = response.text[:_MAX_ROBOTS_CHARS]
+        sanitized_lines, unsupported_crawl_delay = _preprocess_robots_lines(
+            body.splitlines(),
+            self._user_agent,
+        )
         parser = RobotFileParser()
-        parser.parse(body.splitlines())
+        parser.parse(sanitized_lines)
 
-        delay = _parse_crawl_delay(parser.crawl_delay(self._user_agent))
         if not parser.can_fetch(self._user_agent, url):
             return RobotsDecision(
                 allowed=False,
-                crawl_delay=delay,
+                crawl_delay=None,
                 reason="robots_disallowed",
             )
 
+        if unsupported_crawl_delay:
+            return RobotsDecision(
+                allowed=False,
+                crawl_delay=None,
+                reason="robots_disallowed",
+            )
+
+        delay = _parse_crawl_delay(parser.crawl_delay(self._user_agent))
         return RobotsDecision(
             allowed=True,
             crawl_delay=delay,
