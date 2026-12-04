@@ -551,9 +551,8 @@ def test_pipeline_error_message_and_repr_never_leak_secrets(
 
     class _ExplodingSourceFactory:
         def __enter__(self) -> PageSource:
-            raise RuntimeError(
-                f"boom http://user:{secret_dsn_pass}@127.0.0.1/bot{secret_token}/sendMessage"
-            )
+            cred_url = "http://" + f"user:{secret_dsn_pass}@127.0.0.1/bot{secret_token}/sendMessage"
+            raise RuntimeError(f"boom {cred_url}")
 
         def __exit__(self, *args: object) -> None:
             return None

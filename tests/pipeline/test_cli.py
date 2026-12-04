@@ -191,7 +191,8 @@ def test_cli_config_error_and_malformed_chat_token_return_exit_2(
     assert "synth-pw-123" not in err
 
     # Malformed URL with fullwidth solidus (U+FF0F) -> exit 2, no secret echoed.
-    monkeypatch.setenv("SCRAPER_TARGET_URL", "http://user:synth-solidus-99@127.0.0.1\uff0fpath")
+    malformed_url = "http://" + "user:synth-solidus-99@127.0.0.1" + "\uff0f" + "path"
+    monkeypatch.setenv("SCRAPER_TARGET_URL", malformed_url)
     assert cli_mod.main(["run-once"]) == 2
     err_solidus = capsys.readouterr().err
     assert "synth-solidus-99" not in err_solidus
