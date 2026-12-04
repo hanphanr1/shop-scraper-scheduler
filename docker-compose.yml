@@ -1,0 +1,143 @@
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    user: postgres
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-shop_scraper}"
+      POSTGRES_USER: "${POSTGRES_USER:-shop_scraper}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-replace-with-local-db-password}"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  demo-shop:
+    image: shop-scraper-scheduler:0.1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shop-scraper", "shop"]
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SCRAPER_ALLOW_CONTAINER_BIND: "1"
+      SHOP_HOST: "0.0.0.0"
+      SHOP_PORT: "8611"
+      SHOP_CLOCK: "wall"
+      SHOP_DAY_SECONDS: "${SHOP_DAY_SECONDS:-60}"
+    ports:
+      - "127.0.0.1:8611:8611"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8611/healthz', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  mock-chat:
+    image: shop-scraper-scheduler:0.1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shop-scraper", "chat"]
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SCRAPER_ALLOW_CONTAINER_BIND: "1"
+      SCRAPER_CHAT_HOST: "0.0.0.0"
+      SCRAPER_CHAT_PORT: "8612"
+      SCRAPER_CHAT_BOT_TOKEN: "${SCRAPER_CHAT_BOT_TOKEN:-replace-with-local-mock-token}"
+    ports:
+      - "127.0.0.1:8612:8612"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8612/healthz', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  app:
+    image: shop-scraper-scheduler:0.1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["shop-scraper", "serve"]
+    init: true
+    shm_size: "256mb"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      demo-shop:
+        condition: service_healthy
+      mock-chat:
+        condition: service_healthy
+    environment:
+      SCRAPER_ALLOW_CONTAINER_BIND: "1"
+      SCRAPER_DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-shop_scraper}:${POSTGRES_PASSWORD:-replace-with-local-db-password}@postgres:5432/${POSTGRES_DB:-shop_scraper}"
+      SCRAPER_DATA_DIR: "/app/data"
+      SCRAPER_EXPORT_DIR: "/app/exports"
+      SCRAPER_TARGET_URL: "http://demo-shop:8611/"
+      SCRAPER_ALLOWED_TARGET_HOSTS: "127.0.0.1,localhost,demo-shop"
+      SCRAPER_CHAT_BASE_URL: "http://mock-chat:8612"
+      SCRAPER_ALLOWED_CHAT_HOSTS: "127.0.0.1,localhost,mock-chat"
+      SCRAPER_CHAT_BOT_TOKEN: "${SCRAPER_CHAT_BOT_TOKEN:-replace-with-local-mock-token}"
+      SCRAPER_CHAT_ID: "${SCRAPER_CHAT_ID:-replace-with-demo-chat-id}"
+      SCRAPER_INTERVAL_SECONDS: "${SCRAPER_INTERVAL_SECONDS:-1800}"
+      SCRAPER_DASHBOARD_HOST: "0.0.0.0"
+      SCRAPER_DASHBOARD_PORT: "8610"
+      SCRAPER_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,app"
+    ports:
+      - "127.0.0.1:8610:8610"
+    volumes:
+      - app_data:/app/data
+      - app_exports:/app/exports
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8610/healthz', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  app_data:
+  app_exports:
+  postgres_data:
