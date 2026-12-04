@@ -110,7 +110,7 @@ jobs:
       - name: Run PostgreSQL integration suite
         env:
           TEST_POSTGRES_URL: postgresql+psycopg://shop_scraper:replace-with-ci-db-password@127.0.0.1:5432/shop_scraper_test
-        run: uv run pytest -q -m integration
+        run: uv run --frozen --extra postgres pytest -q -m integration
 
   compose:
     runs-on: ubuntu-latest

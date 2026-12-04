@@ -55,7 +55,7 @@ demo: up ## Start Compose stack, wait for health, run scrape, copy CSVs, print d
 
 test-integration: ## Start Postgres via Compose and run Postgres integration tests
 	docker compose up -d --wait postgres
-	TEST_POSTGRES_URL="$${TEST_POSTGRES_URL:-postgresql+psycopg://$${POSTGRES_USER:-shop_scraper}:$${POSTGRES_PASSWORD:-replace-with-local-db-password}@127.0.0.1:5432/$${POSTGRES_DB:-shop_scraper}}" uv run pytest -q -m integration
+	TEST_POSTGRES_URL="$${TEST_POSTGRES_URL:-postgresql+psycopg://$${POSTGRES_USER:-shop_scraper}:$${POSTGRES_PASSWORD:-replace-with-local-db-password}@127.0.0.1:5432/$${POSTGRES_DB:-shop_scraper}}" uv run --frozen --extra postgres pytest -q -m integration
 
 screenshots: ## Capture dashboard and demo-shop screenshots
 	uv run python scripts/screenshots.py

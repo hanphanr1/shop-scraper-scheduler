@@ -105,7 +105,8 @@ def test_makefile_delivery_recipes_match_plan_contract() -> None:
     assert "TEST_POSTGRES_URL=" in integ_recipe
     assert "127.0.0.1:5432" in integ_recipe
     assert "replace-with-" in integ_recipe
-    assert "uv run pytest -q -m integration" in integ_recipe
+    assert "--extra postgres" in integ_recipe
+    assert "uv run --frozen --extra postgres pytest -q -m integration" in integ_recipe
 
     screenshots_recipe = "\n".join(targets["screenshots"][1])
     assert "scripts/screenshots.py" in screenshots_recipe

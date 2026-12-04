@@ -139,7 +139,7 @@ def test_ci_workflow_defines_check_browser_integration_and_compose_jobs() -> Non
 
     integ_runs = "\n".join(str(s.get("run", "")) for s in integ_job["steps"])
     assert "uv sync --frozen --extra postgres" in integ_runs
-    assert "pytest -q -m integration" in integ_runs
+    assert "uv run --frozen --extra postgres pytest -q -m integration" in integ_runs
 
     step_envs = [step.get("env", {}) for step in integ_job["steps"]]
     pg_urls = [str(env["TEST_POSTGRES_URL"]) for env in step_envs if "TEST_POSTGRES_URL" in env]
