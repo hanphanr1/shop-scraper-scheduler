@@ -625,6 +625,16 @@ def test_seed_day_redacts_sensitive_json_keys_across_entire_database(
             detail=f"session_id={numeric_marker} cookie={marker}",
             raw=truncated_json,
         ),
+        make_reject(
+            product_id="P0097",
+            reason=RejectReason.INVALID_URL,
+            detail=(
+                f'password: {{"inner": "{marker}"}} '
+                f"token: [{numeric_marker}, {marker}] "
+                f'credentials: {{"deep": "{marker}"}}'
+            ),
+            raw="not-json",
+        ),
     ]
 
     run, stats, _ = seed_day(
@@ -638,7 +648,7 @@ def test_seed_day_redacts_sensitive_json_keys_across_entire_database(
     session.commit()
 
     assert run.status == RunStatus.PARTIAL.value
-    assert stats.rejects_count == 2
+    assert stats.rejects_count == 3
 
     # Scan every column of every row in every table for both string and numeric secret markers.
     total_rows_scanned = 0

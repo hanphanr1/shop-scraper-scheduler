@@ -50,7 +50,13 @@ _AUTH_SCHEME_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 _QUOTED_SENSITIVE_KEY_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
-    r"""(["'])([^"'\r\n]{0,64}""" + _SENSITIVE_KEY_PATTERN + r"""[^"'\r\n]{0,64})\1\s*([:=])\s*""",
+    r"""(?:(["'])([^"'\r\n]{0,64}"""
+    + _SENSITIVE_KEY_PATTERN
+    + r"""[^"'\r\n]{0,64})\1"""
+    + r"""|\b([A-Za-z0-9_.-]*"""
+    + _SENSITIVE_KEY_PATTERN
+    + r"""[A-Za-z0-9_.-]*))"""
+    + r"""\s*([:=])\s*""",
     re.IGNORECASE,
 )
 _SENSITIVE_KV_RE: Final[re.Pattern[str]] = re.compile(
@@ -185,7 +191,7 @@ def _scan_value_end(text: str, start: int) -> int:
 
 
 def _redact_quoted_sensitive_kv(text: str) -> str:
-    """Redact values (including nested/truncated containers) of quoted sensitive keys."""
+    """Redact values of quoted or bare sensitive keys, including nested containers."""
     parts: list[str] = []
     pos = 0
     while True:
