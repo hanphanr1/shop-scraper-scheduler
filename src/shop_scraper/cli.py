@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import os
 import random
 import sys
 import time
@@ -35,6 +36,7 @@ from shop_scraper.export.csv_export import ExportError, export_all
 from shop_scraper.localserver import serve_in_thread
 from shop_scraper.logging_setup import configure_logging
 from shop_scraper.netguard import require_loopback_bind
+from shop_scraper.pipeline.demo import render_summary, run_demo_offline
 from shop_scraper.pipeline.lock import RunLock, RunLockBusy
 from shop_scraper.pipeline.run import (
     PipelineDeps,
@@ -114,6 +116,9 @@ def _build_chat_client(settings: Settings, stack: ExitStack) -> ChatClient | Non
 
 def _print_err(message: str, settings: Settings | None = None) -> None:
     safe = sanitize_pipeline_error(message, settings)
+    env_token = os.environ.get("SCRAPER_CHAT_BOT_TOKEN", "").strip()
+    if env_token:
+        safe = safe.replace(env_token, "[REDACTED]")
     print(f"error: {safe}", file=sys.stderr)
 
 
@@ -379,6 +384,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
+def _cmd_demo_offline(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir) if args.out_dir is not None else None
+    summary = run_demo_offline(out_dir=out_dir)
+    print(render_summary(summary))
+    return EXIT_SUCCESS
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -438,6 +450,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Serve the dashboard without starting the interval scheduler",
     )
     serve_p.set_defaults(handler=_cmd_serve)
+
+    demo_p = sub.add_parser(
+        "demo-offline",
+        help="Run the self-contained 9-step offline demo scenario",
+    )
+    demo_p.add_argument(
+        "--out-dir",
+        default=None,
+        help="Optional output directory for demo database and CSV exports",
+    )
+    demo_p.set_defaults(handler=_cmd_demo_offline)
 
     return parser
 

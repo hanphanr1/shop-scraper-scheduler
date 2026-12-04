@@ -190,6 +190,12 @@ def test_cli_config_error_and_malformed_chat_token_return_exit_2(
     err = capsys.readouterr().err
     assert "synth-pw-123" not in err
 
+    # Malformed URL with fullwidth solidus (U+FF0F) -> exit 2, no secret echoed.
+    monkeypatch.setenv("SCRAPER_TARGET_URL", "http://user:synth-solidus-99@127.0.0.1\uff0fpath")
+    assert cli_mod.main(["run-once"]) == 2
+    err_solidus = capsys.readouterr().err
+    assert "synth-solidus-99" not in err_solidus
+
     # Malformed chat bot token (contains space/slash) -> ChatClient raises ValueError -> exit 2.
     monkeypatch.setenv("SCRAPER_TARGET_URL", "http://127.0.0.1:8611/")
     bad_token = "bad token/synth-secret-777"
@@ -589,5 +595,5 @@ def test_cli_run_once_robots_disallow_never_launches_playwright(
 def test_cli_help_returns_zero(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli_mod.main(["--help"]) == 0
     help_text = capsys.readouterr().out
-    for cmd in ("init-db", "shop", "chat", "export", "alerts", "run-once", "serve"):
+    for cmd in ("init-db", "shop", "chat", "export", "alerts", "run-once", "serve", "demo-offline"):
         assert cmd in help_text
