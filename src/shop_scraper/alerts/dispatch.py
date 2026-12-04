@@ -5,6 +5,7 @@ All functions flush only; the caller owns the transaction and commits.
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from shop_scraper.clock import Clock, SystemClock
 from shop_scraper.config import Settings
 from shop_scraper.db.models import Alert, Change
 from shop_scraper.schemas import AlertStatus
+
+_LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 MAX_HONOURED_RETRY_AFTER_SECONDS: Final[int] = 60
 _MAX_ROUNDS: Final[int] = 10_000
@@ -122,15 +125,27 @@ def dispatch_due(
             alert.sent_at = now
             alert.last_error = None
             sent += 1
+            _LOGGER.info("alert sent alert_id=%d attempts=%d", alert.id, alert.attempts)
             continue
-        alert.last_error = _safe_error_code(result)
+        code = _safe_error_code(result)
+        alert.last_error = code
         if result.retryable and alert.attempts < settings.alert_max_attempts:
             delay = _retry_delay(result, alert.attempts, settings, rng)
             alert.next_attempt_at = now + timedelta(seconds=delay)
             retried += 1
+            _LOGGER.info(
+                "alert retry scheduled alert_id=%d attempts=%d error=%s delay_s=%.1f",
+                alert.id,
+                alert.attempts,
+                code,
+                delay,
+            )
         else:
             alert.status = AlertStatus.DEAD.value
             dead += 1
+            _LOGGER.warning(
+                "alert dead alert_id=%d attempts=%d error=%s", alert.id, alert.attempts, code
+            )
     session.flush()
 
     pending, next_due_at = _pending_state(session)

@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
+from tests.storage.test_postgres_integration import (  # noqa: F401  (fixture re-export)
+    pg_session,
+)
 
 from shop_scraper.config import Settings
 
