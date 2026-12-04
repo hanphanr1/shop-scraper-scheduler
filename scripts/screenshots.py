@@ -8,7 +8,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from playwright.sync_api import Page, Route, sync_playwright
 from sqlalchemy import func, select
@@ -18,7 +18,7 @@ from demo_shop.app import create_app as create_shop_app
 from shop_scraper.config import Settings, ShopConfig
 from shop_scraper.dashboard.app import create_app as create_dashboard_app
 from shop_scraper.db.engine import make_engine, make_session_factory
-from shop_scraper.db.models import Change, Product, Run
+from shop_scraper.db.models import Change, Observation, Product, Run
 from shop_scraper.localserver import serve_in_thread
 from shop_scraper.pipeline.demo import (
     DEMO_CATALOGUE_SIZE,
@@ -32,8 +32,35 @@ DEFAULT_OUTPUT_DIR: Final[Path] = REPO_ROOT / "docs" / "screenshots"
 VIEWPORT_WIDTH: Final[int] = 1280
 VIEWPORT_HEIGHT: Final[int] = 800
 MAX_PNG_BYTES: Final[int] = 300 * 1024
+CANONICAL_DEMO_SHOP_ORIGIN: Final[str] = "http://127.0.0.1:8611"
 _PNG_MAGIC: Final[bytes] = b"\x89PNG\r\n\x1a\n"
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost"})
+
+
+def _replace_loopback_origin(url: str, canonical_origin: str) -> str:
+    """Replace an ephemeral loopback scheme://host:port with the canonical demo-shop origin."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        return url
+    target = urlsplit(canonical_origin)
+    return urlunsplit((target.scheme, target.netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def _normalize_demo_origin(
+    session_factory: sessionmaker[Session],
+    *,
+    canonical_origin: str = CANONICAL_DEMO_SHOP_ORIGIN,
+) -> None:
+    """Rewrite ephemeral loopback demo-shop ports in the temporary screenshot DB."""
+    with session_factory() as session:
+        for run in session.scalars(select(Run)).all():
+            run.target_url = _replace_loopback_origin(run.target_url, canonical_origin)
+        for product in session.scalars(select(Product)).all():
+            product.url = _replace_loopback_origin(product.url, canonical_origin)
+        for obs in session.scalars(select(Observation)).all():
+            obs.url = _replace_loopback_origin(obs.url, canonical_origin)
+        session.commit()
 
 
 def _select_featured_run_id(session_factory: sessionmaker[Session]) -> int:
@@ -124,6 +151,7 @@ def capture_screenshots(output_dir: Path = DEFAULT_OUTPUT_DIR) -> dict[str, int]
         engine = make_engine(f"sqlite:///{db_path}")
         stack.callback(engine.dispose)
         session_factory = make_session_factory(engine)
+        _normalize_demo_origin(session_factory)
 
         run_id = _select_featured_run_id(session_factory)
         product_id = _select_featured_product_id(session_factory)
