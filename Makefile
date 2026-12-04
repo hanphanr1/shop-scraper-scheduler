@@ -1,4 +1,4 @@
-.PHONY: help install check lint format typecheck test e2e
+.PHONY: help install check lint format typecheck test e2e demo-offline up down demo test-integration screenshots
 
 help: ## Show available make targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -22,3 +22,29 @@ check: lint typecheck test ## Run lint, typecheck, and default tests
 
 e2e: ## Run real headless Chromium end-to-end tests
 	uv run pytest -q -m browser -p no:xdist
+
+demo-offline: ## Run the self-contained offline browser demo
+	uv run shop-scraper demo-offline
+
+up: ## Build and start the Docker Compose stack
+	docker compose up -d --build --wait
+
+down: ## Stop and remove the Docker Compose stack
+	docker compose down
+
+demo: up ## Start Compose stack, wait for health, export CSVs, print dashboard URL
+	@curl -fsS http://127.0.0.1:8610/healthz >/dev/null
+	@mkdir -p exports
+	@docker compose exec -T app shop-scraper export
+	@docker compose cp app:/app/exports/. ./exports/
+	@echo "Dashboard: http://127.0.0.1:8610"
+	@echo "Demo shop: http://127.0.0.1:8611"
+	@echo "Mock chat: http://127.0.0.1:8612"
+	@echo "Exports copied to ./exports/"
+
+test-integration: ## Start Postgres via Compose and run Postgres integration tests
+	docker compose up -d --wait postgres
+	TEST_POSTGRES_URL="$${TEST_POSTGRES_URL:-postgresql+psycopg://$${POSTGRES_USER:-shop_scraper}:$${POSTGRES_PASSWORD:-replace-with-local-db-password}@127.0.0.1:5432/$${POSTGRES_DB:-shop_scraper}}" uv run pytest -q -m integration
+
+screenshots: ## Capture dashboard and demo-shop screenshots
+	uv run python scripts/screenshots.py
