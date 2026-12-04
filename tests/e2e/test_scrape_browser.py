@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import random
 import time
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from tests.e2e.conftest import LiveShop
 from tests.support.fake_render import render_catalogue
 
 from demo_shop.faults import missing_price_product_id
 from demo_shop.market import ShopProduct, market_date, snapshot
 from shop_scraper.config import Settings
+from shop_scraper.localserver import serve_in_thread
 from shop_scraper.schemas import ProductRecord, RejectReason
 from shop_scraper.scraper.parse import parse_catalogue
 from shop_scraper.scraper.playwright_source import PlaywrightSource
 from shop_scraper.scraper.robots import RobotsGate
 from shop_scraper.scraper.scrape import scrape_catalogue
+from shop_scraper.scraper.source import PageFetchError
 from shop_scraper.scraper.validate import validate_items
 
 pytestmark = pytest.mark.browser
@@ -277,3 +282,93 @@ def test_browser_enforces_same_origin_route_guard_and_user_agent(
     assert set(live_shop.user_agents) == {browser_settings.user_agent}
     assert "/robots.txt" in live_shop.request_paths
     assert "/api/products" in live_shop.request_paths
+
+
+def test_browser_blocks_cross_origin_redirect_chains_server_side(tmp_path: Path) -> None:
+    second_server_hits: list[str] = []
+    second_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+
+    @second_app.api_route("/{full_path:path}", methods=["GET", "POST", "HEAD"])
+    def catch_all(full_path: str) -> PlainTextResponse:
+        second_server_hits.append(f"/{full_path}")
+        return PlainTextResponse("foreign-server", status_code=200)
+
+    with serve_in_thread(second_app, host="127.0.0.1", port=0) as second_base_url:
+        target_app = FastAPI(
+            docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
+        )
+
+        @target_app.get("/robots.txt")
+        def robots_txt() -> PlainTextResponse:
+            return PlainTextResponse("User-agent: *\nAllow: /\n", status_code=200)
+
+        @target_app.get("/")
+        def root_redirect() -> RedirectResponse:
+            return RedirectResponse(url=f"{second_base_url}/from-root", status_code=302)
+
+        @target_app.get("/hop1")
+        def hop1_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/hop2", status_code=302)
+
+        @target_app.get("/hop2")
+        def hop2_redirect() -> RedirectResponse:
+            return RedirectResponse(url=f"{second_base_url}/from-hop2", status_code=302)
+
+        @target_app.get("/api-page")
+        def api_page() -> HTMLResponse:
+            return HTMLResponse(
+                '<!doctype html><html><body><main id="catalogue" data-market-date="2026-01-01">'
+                '<article class="product-card" data-product-id="P0001">'
+                '<h2 class="product-title"><a href="/product/P0001">Ok</a></h2>'
+                '<p class="product-brand">Northwind Gear</p>'
+                '<p class="product-price">€10.00</p>'
+                '<p class="product-stock">In stock</p>'
+                "</article>"
+                '<p id="end-of-list" data-total="1">Showing all 1 products</p>'
+                "</main></body></html>",
+                status_code=200,
+            )
+
+        @target_app.get("/api/redirect-out")
+        def api_redirect_out() -> RedirectResponse:
+            return RedirectResponse(url=f"{second_base_url}/from-api", status_code=302)
+
+        with serve_in_thread(target_app, host="127.0.0.1", port=0) as target_base_url:
+            settings = Settings(
+                database_url=f"sqlite:///{tmp_path / 'redir.db'}",
+                data_dir=tmp_path / "data",
+                export_dir=tmp_path / "exports",
+                target_url=f"{target_base_url}/",
+                min_interval_seconds=0.0,
+                scroll_pause_ms=50,
+                nav_timeout_seconds=5.0,
+                element_timeout_seconds=2.0,
+                pass_timeout_seconds=10.0,
+                max_attempts=1,
+            )
+
+            api_fetch_script = (
+                "window.addEventListener('DOMContentLoaded', function () {"
+                "  fetch('/api/redirect-out').catch(function () {});"
+                "});"
+            )
+            with PlaywrightSource(
+                settings,
+                sleep=time.sleep,
+                rng=random.Random(201),
+                init_scripts=(api_fetch_script,),
+            ) as source:
+                with pytest.raises(PageFetchError):
+                    source.fetch(f"{target_base_url}/")
+
+                with pytest.raises(PageFetchError):
+                    source.fetch(f"{target_base_url}/hop1")
+
+                rendered = source.fetch(f"{target_base_url}/api-page")
+                assert "P0001" in rendered.html
+                # Give any in-flight subresource redirect a brief beat before asserting.
+                time.sleep(0.2)
+
+                assert second_server_hits == []
+                assert second_base_url in source.blocked_request_origins
+                assert set(source.observed_request_origins) <= {target_base_url}

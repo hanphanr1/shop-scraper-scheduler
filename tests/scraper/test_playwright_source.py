@@ -15,6 +15,7 @@ from shop_scraper.scraper.playwright_source import (
     PlaywrightSource,
     drive_catalogue_pass,
     is_same_origin_request,
+    resolve_redirect_hop,
 )
 from shop_scraper.scraper.robots import RobotsGate
 from shop_scraper.scraper.scrape import scrape_catalogue
@@ -424,3 +425,92 @@ def test_playwright_source_keeps_configured_origin_fixed_on_fetch(
         assert source._allowed_origin == ("http", "127.0.0.1", 8611)
 
     assert launch_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("location", "expected_next", "expected_blocked"),
+    [
+        ("/next?cursor=abc", "http://127.0.0.1:8611/next?cursor=abc", None),
+        ("http://127.0.0.1:8611/other", "http://127.0.0.1:8611/other", None),
+        ("http://127.0.0.1:9999/stolen", None, "http://127.0.0.1:9999"),
+        ("https://127.0.0.1:8611/tls", None, "https://127.0.0.1:8611"),
+        ("https://blocked.invalid/out", None, "https://blocked.invalid"),
+        ("http://user:pass@127.0.0.1:8611/p", None, "invalid-origin"),
+        ("http://user:pass@127.0.0.1" + "\uff0f" + "p", None, "invalid-origin"),
+        ("javascript:alert(1)", None, "invalid-origin"),
+        (None, None, "invalid-origin"),
+        ("   ", None, "invalid-origin"),
+    ],
+)
+def test_resolve_redirect_hop_enforces_same_origin(
+    location: str | None,
+    expected_next: str | None,
+    expected_blocked: str | None,
+) -> None:
+    allowed_origin = extract_origin(TARGET_URL)
+    next_url, blocked = resolve_redirect_hop(TARGET_URL, location, allowed_origin)
+    assert next_url == expected_next
+    assert blocked == expected_blocked
+
+
+def test_playwright_source_blocks_service_workers_on_context_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_context_kwargs: dict[str, object] = {}
+
+    class _DummyPage:
+        def set_default_timeout(self, timeout_ms: int) -> None:
+            _ = timeout_ms
+
+        def set_default_navigation_timeout(self, timeout_ms: int) -> None:
+            _ = timeout_ms
+
+        def close(self) -> None:
+            return
+
+    class _DummyContext:
+        def route(self, pattern: str, handler: object) -> None:
+            _ = (pattern, handler)
+
+        def add_init_script(self, script: str) -> None:
+            _ = script
+
+        def new_page(self) -> _DummyPage:
+            return _DummyPage()
+
+        def close(self) -> None:
+            return
+
+    class _DummyBrowser:
+        def new_context(self, **kwargs: object) -> _DummyContext:
+            captured_context_kwargs.update(kwargs)
+            return _DummyContext()
+
+        def close(self) -> None:
+            return
+
+    class _DummyChromium:
+        def launch(self, *, headless: bool) -> _DummyBrowser:
+            assert headless is True
+            return _DummyBrowser()
+
+    class _DummyPlaywright:
+        chromium = _DummyChromium()
+
+        def stop(self) -> None:
+            return
+
+    class _DummyManager:
+        def start(self) -> _DummyPlaywright:
+            return _DummyPlaywright()
+
+    monkeypatch.setattr(pw_mod, "sync_playwright", _DummyManager)
+
+    settings = _settings()
+    with PlaywrightSource(settings, sleep=lambda _s: None) as source:
+        source._ensure_browser()
+
+    assert captured_context_kwargs == {
+        "user_agent": settings.user_agent,
+        "service_workers": "block",
+    }

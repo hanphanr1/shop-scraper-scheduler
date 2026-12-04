@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import random
 import time
 from collections.abc import Callable, Sequence
 from types import TracebackType
-from typing import Protocol
+from typing import Final, Protocol
+from urllib.parse import urljoin
 
 from playwright.sync_api import (
+    APIResponse,
     Browser,
     BrowserContext,
     Page,
@@ -54,12 +57,56 @@ class CataloguePage(Protocol):
     def current_url(self) -> str: ...
 
 
+_REDIRECT_STATUSES: Final[frozenset[int]] = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECT_HOPS: Final[int] = 5
+
+
 def is_same_origin_request(request_url: str, allowed_origin: Origin) -> bool:
     """Return True only when request_url is a valid http(s) URL matching allowed_origin."""
     try:
         return extract_origin(request_url) == allowed_origin
     except ValueError:
         return False
+
+
+def resolve_redirect_hop(
+    current_url: str,
+    location: str | None,
+    allowed_origin: Origin,
+) -> tuple[str | None, str | None]:
+    """Resolve one redirect Location header and enforce allowed_origin without userinfo.
+
+    Returns (next_url, None) when permitted, or (None, blocked_origin_label) when rejected.
+    """
+    if location is None:
+        return None, "invalid-origin"
+    cleaned = location.strip()
+    if not cleaned:
+        return None, "invalid-origin"
+    try:
+        cleaned.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "invalid-origin"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return None, "invalid-origin"
+
+    try:
+        resolved = urljoin(current_url, cleaned)
+        validate_http_url(resolved)
+        next_origin = extract_origin(resolved)
+    except ValueError:
+        return None, "invalid-origin"
+
+    if next_origin != allowed_origin:
+        return None, origin_base_url(resolved)
+    return resolved, None
+
+
+def _extract_location_header(response: APIResponse) -> str | None:
+    for key, value in response.headers.items():
+        if key.lower() == "location":
+            return value
+    return None
 
 
 def _remaining_ms(deadline: float, cap_seconds: float, monotonic: Callable[[], float]) -> int:
@@ -229,13 +276,19 @@ class _PlaywrightPageAdapter:
         self._page = page
 
     def goto(self, url: str, timeout_ms: int) -> int | None:
-        try:
-            response = self._page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-        except PlaywrightTimeoutError:
-            raise PageFetchError("nav_timeout", "navigation timed out") from None
-        except PlaywrightError:
-            raise PageFetchError("nav_error", "navigation failed") from None
-        return response.status if response is not None else None
+        for attempt in range(2):
+            try:
+                response = self._page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            except PlaywrightTimeoutError:
+                raise PageFetchError("nav_timeout", "navigation timed out") from None
+            except PlaywrightError as exc:
+                if attempt == 0 and "chrome-error://chromewebdata/" in str(exc):
+                    with contextlib.suppress(PlaywrightError):
+                        self._page.wait_for_timeout(100)
+                    continue
+                raise PageFetchError("nav_error", "navigation failed") from None
+            return response.status if response is not None else None
+        raise PageFetchError("nav_error", "navigation failed")
 
     def has_end_marker(self) -> bool:
         return self._page.locator("#end-of-list").count() > 0
@@ -320,20 +373,67 @@ class PlaywrightSource:
         return self._page
 
     def _handle_route(self, route: Route) -> None:
-        request_url = route.request.url
+        current_url = route.request.url
         try:
-            if is_same_origin_request(request_url, self._allowed_origin):
-                self.observed_request_origins.append(origin_base_url(request_url))
-                route.continue_()
+            if not is_same_origin_request(current_url, self._allowed_origin):
+                try:
+                    blocked = origin_base_url(current_url)
+                except ValueError:
+                    blocked = "invalid-origin"
+                self.blocked_request_origins.append(blocked)
+                route.abort("blockedbyclient")
                 return
-            try:
-                blocked = origin_base_url(request_url)
-            except ValueError:
-                blocked = "invalid-origin"
-            self.blocked_request_origins.append(blocked)
-            route.abort("blockedbyclient")
+
+            self.observed_request_origins.append(origin_base_url(current_url))
+            fetch_timeout_ms = int(self._settings.nav_timeout_seconds * 1000)
+            method = route.request.method
+
+            for hop in range(_MAX_REDIRECT_HOPS + 1):
+                if hop == 0:
+                    response = route.fetch(max_redirects=0, timeout=fetch_timeout_ms)
+                else:
+                    response = route.fetch(
+                        url=current_url,
+                        method=method,
+                        max_redirects=0,
+                        timeout=fetch_timeout_ms,
+                    )
+
+                status = response.status
+                if status not in _REDIRECT_STATUSES:
+                    try:
+                        route.fulfill(response=response)
+                    finally:
+                        response.dispose()
+                    return
+
+                location = _extract_location_header(response)
+                response.dispose()
+
+                if hop >= _MAX_REDIRECT_HOPS:
+                    self.blocked_request_origins.append("redirect-limit")
+                    route.abort("blockedbyclient")
+                    return
+
+                next_url, blocked_label = resolve_redirect_hop(
+                    current_url,
+                    location,
+                    self._allowed_origin,
+                )
+                if next_url is None:
+                    self.blocked_request_origins.append(blocked_label or "invalid-origin")
+                    route.abort("blockedbyclient")
+                    return
+
+                self.observed_request_origins.append(origin_base_url(next_url))
+                if status == 303 or (status in {301, 302} and method == "POST"):
+                    method = "GET"
+                current_url = next_url
         except PlaywrightError:
-            return
+            try:
+                route.abort("failed")
+            except PlaywrightError:
+                return
 
     def _ensure_browser(self) -> Page:
         if self._page is not None:
@@ -342,7 +442,10 @@ class PlaywrightSource:
         playwright = sync_playwright().start()
         try:
             browser = playwright.chromium.launch(headless=True)
-            context = browser.new_context(user_agent=self._settings.user_agent)
+            context = browser.new_context(
+                user_agent=self._settings.user_agent,
+                service_workers="block",
+            )
             context.route("**/*", self._handle_route)
             for script in self._init_scripts:
                 context.add_init_script(script)
