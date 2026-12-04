@@ -17,6 +17,19 @@ _URL_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+", re.IGNOREC
 _USERINFO_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(
     r"""((?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//)[^\s/@"'<>\\]+@"""
 )
+_BARE_USERINFO_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![A-Za-z0-9_/@])[^\s/@"'<>\\:]+:[^\s/@"'<>\\]+@(?=[A-Za-z0-9_.\[\]-])"""
+)
+_CREDENTIAL_KV_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(\b(?:token|api[_-]?key|secret|password|passwd|pwd|auth(?:orization)?|"""
+    r"""access[_-]?token|refresh[_-]?token|session(?:[_-]?id)?|credential|"""
+    r"""client[_-]?secret|private[_-]?key)\s*=\s*)[^\s&;,"'<>#]+""",
+    re.IGNORECASE,
+)
+_BEARER_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(\bbearer\s+)[A-Za-z0-9._~+/=-]{4,}""",
+    re.IGNORECASE,
+)
 _QUERY_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"""\?[^\s"'<>\\#]+""")
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
 
@@ -123,6 +136,27 @@ def safe_resolve_same_origin(
     return canonical
 
 
+def _redact_credentials_in_text(text: str) -> str:
+    cleaned = redact(text)
+    cleaned = _USERINFO_IN_TEXT_RE.sub(r"\1[REDACTED]@", cleaned)
+    cleaned = _BARE_USERINFO_RE.sub("[REDACTED]@", cleaned)
+    cleaned = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _CREDENTIAL_KV_RE.sub(r"\1[REDACTED]", cleaned)
+    return cleaned
+
+
+def sanitize_display_text(value: str) -> str:
+    """Redact URL userinfo, bot tokens, query strings, and credential key=value tokens."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        value = value.encode("utf-8", errors="ignore").decode("utf-8")
+    cleaned = _strip_control_chars(value)
+    cleaned = _redact_credentials_in_text(cleaned)
+    cleaned = _QUERY_IN_TEXT_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def sanitize_error_message(message: str, *, max_length: int = 500) -> str:
     """Strip URLs, embedded credentials, query strings, tokens, and excess whitespace."""
     try:
@@ -130,8 +164,7 @@ def sanitize_error_message(message: str, *, max_length: int = 500) -> str:
     except UnicodeEncodeError:
         message = message.encode("utf-8", errors="ignore").decode("utf-8")
     cleaned = _strip_control_chars(message)
-    cleaned = redact(cleaned)
-    cleaned = _USERINFO_IN_TEXT_RE.sub(r"\1[REDACTED]@", cleaned)
+    cleaned = _redact_credentials_in_text(cleaned)
     cleaned = _URL_IN_TEXT_RE.sub("[URL]", cleaned)
     cleaned = _QUERY_IN_TEXT_RE.sub("", cleaned)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()

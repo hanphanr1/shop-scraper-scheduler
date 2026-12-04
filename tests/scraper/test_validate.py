@@ -239,3 +239,54 @@ def test_validate_reject_caps_unbounded_page_text_and_strips_whitespace() -> Non
     assert "\n" not in rej.detail
     assert "\n" not in rej.raw
     assert "?q=" not in rej.raw
+
+
+def test_validate_redacts_credential_patterns_in_accepted_and_rejected_display_fields() -> None:
+    marker = "synth-disp-marker-881"
+    accepted_cases = [
+        _make_item(
+            product_id="P0301",
+            title="Beanie http://user:synth-disp-marker-881@127.0.0.1:8611/x",
+        ),
+        _make_item(
+            product_id="P0302",
+            title="Beanie user:synth-disp-marker-881@127.0.0.1",
+        ),
+        _make_item(
+            product_id="P0303",
+            title="Beanie token=synth-disp-marker-881",
+        ),
+        _make_item(
+            product_id="P0304",
+            brand="Northwind api_key=synth-disp-marker-881",
+        ),
+        _make_item(
+            product_id="P0305",
+            brand="Northwind password=synth-disp-marker-881 secret=synth-disp-marker-881",
+        ),
+        _make_item(
+            product_id="P0306",
+            title="Beanie Bearer synth-disp-marker-881",
+        ),
+    ]
+    rejected_case = _make_item(
+        product_id="P0307",
+        price_text=None,
+        title="Item api_key=synth-disp-marker-881",
+        brand="Brand user:synth-disp-marker-881@127.0.0.1",
+    )
+
+    records, rejects = validate_items([*accepted_cases, rejected_case], TARGET_URL)
+    assert len(records) == len(accepted_cases)
+    assert len(rejects) == 1
+    assert rejects[0].reason is RejectReason.MISSING_PRICE
+
+    for rec in records:
+        for field_val in rec.model_dump().values():
+            assert marker not in str(field_val)
+        assert marker not in repr(rec)
+
+    assert marker not in (rejects[0].product_id or "")
+    assert marker not in rejects[0].detail
+    assert marker not in rejects[0].raw
+    assert marker not in repr(rejects[0])

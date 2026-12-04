@@ -144,3 +144,25 @@ def test_parse_rejects_malformed_and_userinfo_base_url() -> None:
     with pytest.raises(ValueError, match="embedded credentials") as cred_exc:
         parse_catalogue("<main id='catalogue'></main>", cred_url)
     assert marker not in str(cred_exc.value)
+
+
+def test_parsed_page_repr_excludes_raw_items_and_credentials() -> None:
+    marker = "synth-parsed-marker-554"
+    html = (
+        '<main id="catalogue" data-market-date="2026-01-01">'
+        '<article class="product-card" data-product-id="P0001">'
+        '<h2 class="product-title">'
+        '<a href="http://user:synth-parsed-marker-554@127.0.0.1:8611/product/P0001">'
+        "Beanie token=synth-parsed-marker-554</a>"
+        "</h2>"
+        '<p class="product-brand">Northwind Gear</p>'
+        '<p class="product-price">€19.99</p>'
+        '<p class="product-stock">In stock</p>'
+        "</article>"
+        '<p id="end-of-list" data-total="1">Showing all 1 products</p>'
+        "</main>"
+    )
+    parsed = parse_catalogue(html, BASE_URL)
+    assert len(parsed.items) == 1
+    assert marker not in repr(parsed)
+    assert marker not in str(parsed)

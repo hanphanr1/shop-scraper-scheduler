@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Final
 
@@ -22,7 +22,7 @@ class ParsedPage:
     """Structured raw extraction from a rendered catalogue DOM snapshot."""
 
     market_date: date | None
-    items: list[RawItem]
+    items: list[RawItem] = field(repr=False)
     end_of_list: bool
     declared_total: int | None
 

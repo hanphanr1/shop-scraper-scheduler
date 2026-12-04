@@ -20,6 +20,7 @@ from shop_scraper.schemas import (
 from shop_scraper.scraper._url import (
     extract_origin,
     safe_resolve_same_origin,
+    sanitize_display_text,
     sanitize_error_message,
     sanitize_href_for_raw,
     sanitize_text_for_raw,
@@ -112,7 +113,18 @@ def validate_items(
             )
             continue
 
-        title = item.title.strip() if item.title is not None else ""
+        raw_title = item.title.strip() if item.title is not None else ""
+        if not raw_title or len(raw_title) > _MAX_TITLE_LEN:
+            rejects.append(
+                _make_reject(
+                    item,
+                    product_id=raw_pid,
+                    reason=RejectReason.MISSING_TITLE,
+                    detail="missing or oversized title",
+                )
+            )
+            continue
+        title = sanitize_display_text(raw_title)
         if not title or len(title) > _MAX_TITLE_LEN:
             rejects.append(
                 _make_reject(
@@ -124,7 +136,18 @@ def validate_items(
             )
             continue
 
-        brand = item.brand.strip() if item.brand is not None else ""
+        raw_brand = item.brand.strip() if item.brand is not None else ""
+        if not raw_brand or len(raw_brand) > _MAX_BRAND_LEN:
+            rejects.append(
+                _make_reject(
+                    item,
+                    product_id=raw_pid,
+                    reason=RejectReason.MISSING_BRAND,
+                    detail="missing or oversized brand",
+                )
+            )
+            continue
+        brand = sanitize_display_text(raw_brand)
         if not brand or len(brand) > _MAX_BRAND_LEN:
             rejects.append(
                 _make_reject(
