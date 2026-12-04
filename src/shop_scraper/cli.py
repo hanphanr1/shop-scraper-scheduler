@@ -41,7 +41,7 @@ from shop_scraper.export.csv_export import ExportError, export_all
 from shop_scraper.localserver import serve_in_thread
 from shop_scraper.logging_setup import configure_logging
 from shop_scraper.netguard import require_loopback_bind
-from shop_scraper.pipeline.demo import render_summary, run_demo_offline
+from shop_scraper.pipeline.demo import DemoConfigError, render_summary, run_demo_offline
 from shop_scraper.pipeline.lock import RunLock, RunLockBusy
 from shop_scraper.pipeline.run import (
     PipelineDeps,
@@ -445,7 +445,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 def _cmd_demo_offline(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir) if args.out_dir is not None else None
-    summary = run_demo_offline(out_dir=out_dir)
+    try:
+        summary = run_demo_offline(out_dir=out_dir)
+    except DemoConfigError as exc:
+        raise _config_error(("out_dir",), str(exc)) from None
     print(render_summary(summary))
     return EXIT_SUCCESS
 

@@ -771,3 +771,27 @@ def test_cli_serve_sigterm_subprocess_exits_cleanly_with_code_0(tmp_path: Path) 
             proc.stdout.close()
         if proc.stderr is not None:
             proc.stderr.close()
+
+
+def test_cli_demo_offline_refuses_non_empty_or_file_out_dir_with_exit_2(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    non_empty = tmp_path / "synth-nonempty-dir"
+    non_empty.mkdir()
+    (non_empty / "existing.txt").write_text("already here\n", encoding="utf-8")
+
+    assert cli_mod.main(["demo-offline", "--out-dir", str(non_empty)]) == 2
+    captured = capsys.readouterr()
+    assert "demo output directory must be empty" in captured.err
+    assert "Traceback" not in captured.err
+    assert "synth-nonempty-dir" not in captured.err
+    assert "synth-nonempty-dir" not in captured.out
+
+    not_a_dir = tmp_path / "synth-file-target"
+    not_a_dir.write_text("file\n", encoding="utf-8")
+    assert cli_mod.main(["demo-offline", "--out-dir", str(not_a_dir)]) == 2
+    captured2 = capsys.readouterr()
+    assert "demo output directory must be a directory" in captured2.err
+    assert "Traceback" not in captured2.err
+    assert "synth-file-target" not in captured2.err

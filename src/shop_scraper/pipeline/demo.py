@@ -22,6 +22,7 @@ from demo_shop.app import create_app as create_shop_app
 from demo_shop.market import ShopProduct, market_date, snapshot
 from mock_chat.app import create_app as create_chat_app
 from shop_scraper.alerts.client import ChatClient
+from shop_scraper.alerts.rules import select_alertable
 from shop_scraper.clock import FixedClock
 from shop_scraper.config import Settings, ShopConfig
 from shop_scraper.db.engine import init_db, make_engine, make_session_factory
@@ -68,6 +69,10 @@ _DAY4_FAIL_PLAN: Final[tuple[int, ...]] = (
     503,
     503,
 )
+
+
+class DemoConfigError(ValueError):
+    """Raised when ``run_demo_offline`` is given an invalid or non-empty output directory."""
 
 
 class DemoAssertionError(RuntimeError):
@@ -227,6 +232,14 @@ def _db_count(session: Session, model: type[object]) -> int:
 
 def run_demo_offline(out_dir: Path | str | None = None) -> DemoSummary:
     """Run the complete 9-step AC24 offline demo and assert every invariant."""
+    if out_dir is not None:
+        candidate_dir = Path(out_dir)
+        if candidate_dir.exists():
+            if not candidate_dir.is_dir():
+                raise DemoConfigError("demo output directory must be a directory")
+            if any(candidate_dir.iterdir()):
+                raise DemoConfigError("demo output directory must be empty")
+
     configure_logging("WARNING", extra_secrets=(DEMO_BOT_TOKEN,))
 
     with ExitStack() as stack:
@@ -373,6 +386,19 @@ def run_demo_offline(out_dir: Path | str | None = None) -> DemoSummary:
             }
         expected_day1 = _day1_ground_truth(day0_snap, day1_snap)
         _require(actual_day1 == expected_day1, "step 2 changes did not match ground truth")
+        expected_day1_alert_ids = {chg.id for chg in select_alertable(day1_rows, settings)}
+        with session_factory() as db:
+            actual_day1_alert_ids = set(
+                db.scalars(
+                    select(Alert.change_id)
+                    .join(Change, Alert.change_id == Change.id)
+                    .where(Change.run_id == run1.run_id, Alert.status == AlertStatus.SENT.value)
+                ).all()
+            )
+        _require(
+            actual_day1_alert_ids == expected_day1_alert_ids,
+            "step 2 alerted change IDs did not match alert rule selection",
+        )
         _require(run1.alerts_enqueued > 0, "step 2 expected alertable changes")
         _require(run1.alerts_sent == run1.alerts_enqueued, "step 2 not all alerts sent")
         _require(
