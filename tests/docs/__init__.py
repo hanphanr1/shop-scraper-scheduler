@@ -1,0 +1,1 @@
+"""Static documentation verification tests."""
