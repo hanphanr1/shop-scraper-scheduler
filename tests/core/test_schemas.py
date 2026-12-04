@@ -196,3 +196,21 @@ def test_reject_record_validation() -> None:
 
     with pytest.raises(ValidationError):
         RejectRecord(reason="missing_price")  # type: ignore[arg-type]
+
+
+def test_reject_record_hides_oversized_raw_marker_from_error_views() -> None:
+    marker = "TAILMARKER"
+    raw = marker + ("x" * 2000) + marker
+    assert len(raw) > 2000
+    with pytest.raises(ValidationError) as exc_info:
+        RejectRecord(reason=RejectReason.MISSING_PRICE, raw=raw)
+    err = exc_info.value
+    for rendered in (str(err), repr(err), str(err.errors()), err.json()):
+        assert marker not in rendered
+
+
+def test_product_record_repr_omits_url() -> None:
+    url = "http://127.0.0.1:8611/product/P0001"
+    rec = ProductRecord(**_valid_product_kwargs(url=url))
+    assert rec.url == url
+    assert url not in repr(rec)

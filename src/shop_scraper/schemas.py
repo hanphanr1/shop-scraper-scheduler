@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import re
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final, NoReturn
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 PRODUCT_ID_PATTERN: Final[str] = r"^[A-Za-z0-9_-]{1,64}$"
 _PRODUCT_ID_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
@@ -71,10 +71,45 @@ class TriggerOutcome(StrEnum):
     BUSY = "busy"
 
 
-class RawItem(BaseModel):
+def _reraise_without_input(exc: ValidationError) -> NoReturn:
+    """Re-raise a validation error whose views omit the submitted input."""
+    line_errors: list[Any] = []
+    for item in exc.errors(include_url=False, include_input=False):
+        line: dict[str, Any] = {
+            "type": item.get("type", "value_error"),
+            "loc": item.get("loc", ()),
+        }
+        ctx = item.get("ctx")
+        if isinstance(ctx, dict) and ctx:
+            line["ctx"] = ctx
+        line_errors.append(line)
+    raise ValidationError.from_exception_data(
+        exc.title,
+        line_errors,
+        input_type="python",
+        hide_input=True,
+    ) from None
+
+
+class _StrictRecord(BaseModel):
+    """Record model that never echoes raw input in validation errors."""
+
+    def __init__(self, /, **data: Any) -> None:
+        try:
+            super().__init__(**data)
+        except ValidationError as exc:
+            _reraise_without_input(exc)
+
+
+class RawItem(_StrictRecord):
     """Unvalidated item extracted directly from a catalogue DOM card."""
 
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
 
     product_id: str | None = None
     title: str | None = None
@@ -91,10 +126,15 @@ class RawItem(BaseModel):
         return encoded[:max_len]
 
 
-class ProductRecord(BaseModel):
+class ProductRecord(_StrictRecord):
     """Validated product observation ready for storage."""
 
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
 
     product_id: str
     title: str = Field(min_length=1, max_length=200)
@@ -102,7 +142,7 @@ class ProductRecord(BaseModel):
     price_minor: int = Field(ge=1, le=MAX_PRICE_MINOR)
     currency: str
     stock: StockState
-    url: str = Field(min_length=1, max_length=MAX_URL_LENGTH)
+    url: str = Field(min_length=1, max_length=MAX_URL_LENGTH, repr=False)
 
     @field_validator("product_id")
     @classmethod
@@ -134,10 +174,15 @@ class ProductRecord(BaseModel):
         return value
 
 
-class RejectRecord(BaseModel):
+class RejectRecord(_StrictRecord):
     """Structured record of an item rejected during validation."""
 
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+    )
 
     product_id: str | None = Field(default=None, max_length=256)
     reason: RejectReason
