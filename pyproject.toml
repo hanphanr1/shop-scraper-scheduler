@@ -47,6 +47,11 @@ packages = [
     "src/demo_shop",
     "src/mock_chat",
 ]
+artifacts = [
+    "src/shop_scraper/dashboard/templates/**",
+    "src/shop_scraper/dashboard/static/**",
+    "src/demo_shop/static/**",
+]
 
 [tool.ruff]
 target-version = "py311"
