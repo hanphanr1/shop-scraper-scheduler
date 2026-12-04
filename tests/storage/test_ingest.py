@@ -7,10 +7,10 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from tests.storage.builders import make_record, make_reject, make_run
+from tests.storage.builders import make_record, make_reject, make_run, seed_day
 
 from shop_scraper.clock import FixedClock
-from shop_scraper.db.models import Observation, Product, Reject, Run
+from shop_scraper.db.models import Base, Observation, Product, Reject, Run
 from shop_scraper.schemas import ProductRecord, RejectReason, RunStatus, RunTrigger, StockState
 from shop_scraper.storage.ingest import IngestStats, store_records
 
@@ -570,3 +570,100 @@ def test_store_records_sanitizes_reject_detail_raw_and_caps_length(
     assert len(stored_rejects[1].raw) <= 2000
     assert all(len(r.product_id or "") <= 256 for r in stored_rejects)
     _assert_marker_absent_from_db(session, marker)
+
+
+def test_seed_day_redacts_sensitive_json_keys_across_entire_database(
+    session: Session,
+    fixed_clock: FixedClock,
+) -> None:
+    import json
+
+    marker = "synth_json_secret_marker_7741"
+    numeric_marker = 9988776655
+    day0 = date(2026, 1, 1)
+
+    sensitive_payload = {
+        "product_id": "P0099",
+        "price_text": None,
+        "password": marker,
+        "PASSWD": marker,
+        "user_secret": marker,
+        "bot_token": marker,
+        "api_key": marker,
+        "apikey": marker,
+        "Authorization": f"Basic {marker}",
+        "auth_header": marker,
+        "cookie": f"sid={marker}",
+        "session_id": numeric_marker,
+        "credentials": {"user": "alice", "inner": marker, "codes": [numeric_marker, marker]},
+        "private_key": ["line1", marker],
+        "nested": {
+            "x_session": {"raw": marker},
+            "client_secret": numeric_marker,
+            "user_credential": marker,
+        },
+    }
+    truncated_json = (
+        f'{{"product_id":"P0098","password":"{marker}","api_key":{numeric_marker},'
+        f'"credentials":{{"nested":{{"val":"{marker}"}}}}'
+    )
+
+    rejects = [
+        make_reject(
+            product_id="P0099",
+            reason=RejectReason.MISSING_PRICE,
+            detail=(
+                f'parse failed: "password": "{marker}", '
+                f'"credentials": {{"deep": ["{marker}", {numeric_marker}]}}, '
+                f"Authorization: Basic {marker}"
+            ),
+            raw=json.dumps(sensitive_payload),
+        ),
+        make_reject(
+            product_id="P0098",
+            reason=RejectReason.INVALID_PRICE,
+            detail=f"session_id={numeric_marker} cookie={marker}",
+            raw=truncated_json,
+        ),
+    ]
+
+    run, stats, _ = seed_day(
+        session,
+        day0,
+        [make_record("P0001")],
+        rejects=rejects,
+        complete=True,
+        clock=fixed_clock,
+    )
+    session.commit()
+
+    assert run.status == RunStatus.PARTIAL.value
+    assert stats.rejects_count == 2
+
+    # Scan every column of every row in every table for both string and numeric secret markers.
+    total_rows_scanned = 0
+    for table in Base.metadata.sorted_tables:
+        rows = session.execute(select(table)).all()
+        total_rows_scanned += len(rows)
+        for row in rows:
+            for col_name, value in zip(table.columns.keys(), row, strict=True):
+                rendered = str(value)
+                assert marker not in rendered, f"marker leaked in {table.name}.{col_name}"
+                assert str(numeric_marker) not in rendered, (
+                    f"numeric marker leaked in {table.name}.{col_name}"
+                )
+    assert total_rows_scanned > 0
+
+    # Benign fields in Reject.raw remain intact while sensitive keys are redacted completely.
+    stored_first = session.scalars(
+        select(Reject).where(Reject.product_id == "P0099").order_by(Reject.id)
+    ).one()
+    parsed = json.loads(stored_first.raw)
+    assert parsed["product_id"] == "P0099"
+    assert parsed["price_text"] is None
+    assert parsed["password"] == "[REDACTED]"
+    assert parsed["session_id"] == "[REDACTED]"
+    assert parsed["credentials"] == "[REDACTED]"
+    assert parsed["private_key"] == "[REDACTED]"
+    assert parsed["nested"]["x_session"] == "[REDACTED]"
+    assert parsed["nested"]["client_secret"] == "[REDACTED]"

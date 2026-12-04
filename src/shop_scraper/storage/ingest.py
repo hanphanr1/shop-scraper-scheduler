@@ -26,6 +26,14 @@ _MAX_REJECT_DETAIL_LEN: Final[int] = 500
 _MAX_REJECT_RAW_LEN: Final[int] = 2000
 _INVALID_PRODUCT_URL_DETAIL: Final[str] = "rejected credential-bearing or invalid product URL"
 
+_SENSITIVE_KEY_PATTERN: Final[str] = (
+    r"(?:password|passwd|pwd|secret|token|api[\s_-]?key|private[\s_-]?key|"
+    r"authorization|auth|cookie|session|credential|bearer|jwt)"
+)
+_SENSITIVE_KEY_RE: Final[re.Pattern[str]] = re.compile(
+    _SENSITIVE_KEY_PATTERN,
+    re.IGNORECASE,
+)
 _SENSITIVE_QUERY_KEY_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:token|secret|pass(?:word|wd)?|pwd|key|auth|sig(?:nature)?|cred(?:ential)?s?|"
     r"session|cookie|jwt|bearer|otp|pin)",
@@ -37,13 +45,19 @@ _URL_USERINFO_RE: Final[re.Pattern[str]] = re.compile(
 _URL_WITH_QUERY_OR_FRAG_RE: Final[re.Pattern[str]] = re.compile(
     r"([A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>\\{}?#]+)([?#][^\s\"'<>\\{}]*)",
 )
-_BEARER_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(Bearer)\s+([^\s,;\"'<>\\{}]+)",
+_AUTH_SCHEME_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(Bearer|Basic)\s+([^\s,;\"'<>\\{}]+)",
+    re.IGNORECASE,
+)
+_QUOTED_SENSITIVE_KEY_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(["'])([^"'\r\n]{0,64}""" + _SENSITIVE_KEY_PATTERN + r"""[^"'\r\n]{0,64})\1\s*([:=])\s*""",
     re.IGNORECASE,
 )
 _SENSITIVE_KV_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?token|authorization)"
-    r"\s*([:=])\s*([^\s,;\"'<>\\{}]+)",
+    r"\b([A-Za-z0-9_.-]*"
+    + _SENSITIVE_KEY_PATTERN
+    + r"[A-Za-z0-9_.-]*)\s*([:=])\s*"
+    + r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]"']+)""",
     re.IGNORECASE,
 )
 
@@ -125,13 +139,77 @@ def _redact_url_tail(match: re.Match[str]) -> str:
     return f"{base}?{'&'.join(redacted_parts)}{frag_suffix}"
 
 
+def _scan_value_end(text: str, start: int) -> int:
+    """Return the end index of a JSON/dict value (quoted, nested container, or scalar)."""
+    n = len(text)
+    if start >= n:
+        return start
+    first = text[start]
+    if first in {'"', "'"}:
+        i = start + 1
+        while i < n:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == first:
+                return i + 1
+            i += 1
+        return n
+    if first in {"{", "["}:
+        depth = 0
+        in_quote: str | None = None
+        i = start
+        while i < n:
+            ch = text[i]
+            if in_quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+            elif ch in {'"', "'"}:
+                in_quote = ch
+            elif ch in {"{", "["}:
+                depth += 1
+            elif ch in {"}", "]"}:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+            i += 1
+        return n
+    i = start
+    while i < n and text[i] not in " \t\r\n,;}\"]'":
+        i += 1
+    return i
+
+
+def _redact_quoted_sensitive_kv(text: str) -> str:
+    """Redact values (including nested/truncated containers) of quoted sensitive keys."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        match = _QUOTED_SENSITIVE_KEY_PREFIX_RE.search(text, pos)
+        if match is None:
+            parts.append(text[pos:])
+            break
+        val_start = match.end()
+        val_end = _scan_value_end(text, val_start)
+        parts.append(text[pos:val_start])
+        if val_end > val_start:
+            parts.append('"[REDACTED]"')
+        pos = val_end
+    return "".join(parts)
+
+
 def _sanitize_text(value: str, *, max_len: int) -> str:
     """Strip URL userinfo, query/fragment values, bot paths, and auth secrets; cap length."""
     cleaned = value.encode("utf-8", errors="replace").decode("utf-8")
     cleaned = redact(cleaned)
     cleaned = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", cleaned)
     cleaned = _URL_WITH_QUERY_OR_FRAG_RE.sub(_redact_url_tail, cleaned)
-    cleaned = _BEARER_RE.sub(r"\1 [REDACTED]", cleaned)
+    cleaned = _AUTH_SCHEME_RE.sub(r"\1 [REDACTED]", cleaned)
+    cleaned = _redact_quoted_sensitive_kv(cleaned)
     cleaned = _SENSITIVE_KV_RE.sub(r"\1\2[REDACTED]", cleaned)
     if len(cleaned) > max_len:
         return cleaned[:max_len]
@@ -144,10 +222,15 @@ def _sanitize_json_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_sanitize_json_value(item) for item in value]
     if isinstance(value, dict):
-        return {
-            _sanitize_text(str(k), max_len=_MAX_REJECT_RAW_LEN): _sanitize_json_value(v)
-            for k, v in value.items()
-        }
+        sanitized: dict[str, Any] = {}
+        for raw_key, raw_val in value.items():
+            key_str = str(raw_key)
+            safe_key = _sanitize_text(key_str, max_len=_MAX_REJECT_RAW_LEN)
+            if _SENSITIVE_KEY_RE.search(key_str) or _SENSITIVE_KEY_RE.search(safe_key):
+                sanitized[safe_key] = "[REDACTED]"
+            else:
+                sanitized[safe_key] = _sanitize_json_value(raw_val)
+        return sanitized
     return value
 
 
@@ -160,7 +243,9 @@ def _sanitize_reject_raw(raw: str) -> str:
         return _sanitize_text(cleaned_input, max_len=_MAX_REJECT_RAW_LEN)
     sanitized_obj = _sanitize_json_value(parsed)
     encoded = json.dumps(sanitized_obj, ensure_ascii=False, separators=(",", ":"))
-    return _sanitize_text(encoded, max_len=_MAX_REJECT_RAW_LEN)
+    if len(encoded) > _MAX_REJECT_RAW_LEN:
+        return encoded[:_MAX_REJECT_RAW_LEN]
+    return encoded
 
 
 def _dedupe_records(records: Sequence[ProductRecord]) -> list[ProductRecord]:
