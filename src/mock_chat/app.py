@@ -22,6 +22,7 @@ from shop_scraper.logging_setup import RedactingFilter, RedactingFormatterWrappe
 from shop_scraper.netguard import require_loopback_bind
 
 MAX_TEXT_LENGTH: Final[int] = 4096
+_MAX_JSON_INT_DIGITS: Final[int] = 32
 
 _BOT_IDENTITY: Final[dict[str, Any]] = {
     "id": 100001,
@@ -93,6 +94,14 @@ def _is_valid_utf8_str(value: str) -> bool:
     return True
 
 
+def _parse_bounded_int(number: str) -> int:
+    """Parse a JSON integer, rejecting digit strings longer than 32 characters."""
+    digits = number[1:] if number.startswith("-") else number
+    if len(digits) > _MAX_JSON_INT_DIGITS:
+        raise ValueError("integer exceeds digit limit")
+    return int(number)
+
+
 def _parse_send_message_payload(
     raw_body: bytes,
     *,
@@ -100,8 +109,8 @@ def _parse_send_message_payload(
 ) -> tuple[str | int, str] | JSONResponse:
     try:
         decoded = raw_body.decode("utf-8")
-        payload = json.loads(decoded)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = json.loads(decoded, parse_int=_parse_bounded_int)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return _bad_request_response("Bad Request: invalid JSON payload")
 
     if not isinstance(payload, dict):

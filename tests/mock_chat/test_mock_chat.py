@@ -703,6 +703,38 @@ def test_send_message_rejects_lone_surrogates_without_corrupting_history_or_id(
     assert len(app.state.messages) == 1
 
 
+def test_send_message_rejects_oversized_json_integer_chat_id_without_consuming_id() -> None:
+    app = create_app(TEST_TOKEN)
+    client = TestClient(app, raise_server_exceptions=False)
+    digits = "9" * 5000
+    raw = ('{"chat_id": ' + digits + ', "text": "hello"}').encode()
+
+    bad = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        content=raw,
+        headers={"content-type": "application/json"},
+    )
+    assert bad.status_code == 400
+    body = bad.json()
+    assert body["ok"] is False
+    assert body["error_code"] == 400
+    assert body["description"] == "Bad Request: invalid JSON payload"
+    assert digits not in bad.text
+    assert app.state.messages == []
+
+    listed = client.get(f"/bot{TEST_TOKEN}/messages")
+    assert listed.status_code == 200
+    assert listed.json() == {"ok": True, "result": []}
+
+    ok = client.post(
+        f"/bot{TEST_TOKEN}/sendMessage",
+        json={"chat_id": "room-1", "text": "valid after oversized chat id"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["result"]["message_id"] == 1
+    assert len(app.state.messages) == 1
+
+
 @pytest.mark.parametrize(
     "make_payload",
     [
