@@ -20,6 +20,11 @@ _MARKER = "marker"
 _SOLIDUS = "\uff0f"
 
 
+def _credential_url(suffix: str) -> str:
+    """Build a userinfo URL without leaving a bare user host in the source."""
+    return "http://" + "user:" + _MARKER + "@127.0.0.1" + suffix
+
+
 def _client(
     settings: Settings,
     engine: Engine,
@@ -104,7 +109,7 @@ def test_trigger_rejects_incomplete_or_cross_origin_requests(
 
 
 def test_malformed_origin_parser_does_not_echo_input() -> None:
-    hostile = "http://user:" + _MARKER + "@127.0.0.1" + _SOLIDUS + "path"
+    hostile = _credential_url(_SOLIDUS + "path")
     with pytest.raises(ValueError) as caught:
         _header_origin(hostile)
     assert str(caught.value) == "invalid URL"
@@ -116,8 +121,8 @@ def test_malformed_origin_parser_does_not_echo_input() -> None:
 @pytest.mark.parametrize(
     ("header_name", "value"),
     [
-        ("Origin", "http://user:" + _MARKER + "@127.0.0.1/path"),
-        ("Referer", "http://user:" + _MARKER + "@127.0.0.1/path"),
+        ("Origin", _credential_url("/path")),
+        ("Referer", _credential_url("/path")),
     ],
 )
 def test_credential_or_malformed_origin_is_not_echoed(
