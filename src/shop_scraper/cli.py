@@ -7,11 +7,14 @@ import contextlib
 import logging
 import os
 import random
+import signal
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
+from types import FrameType
 from typing import Any, Final
 
 import httpx
@@ -412,6 +415,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             )
             scheduler.start()
 
+        def _handle_sigterm(_signum: int, _frame: FrameType | None) -> None:
+            raise KeyboardInterrupt
+
+        is_main_thread = threading.current_thread() is threading.main_thread()
+        prev_sigterm = signal.getsignal(signal.SIGTERM) if is_main_thread else None
+        if is_main_thread:
+            signal.signal(signal.SIGTERM, _handle_sigterm)
         try:
             with contextlib.suppress(KeyboardInterrupt):
                 run_dashboard(
@@ -421,6 +431,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                     allow_container=settings.allow_container_bind,
                 )
         finally:
+            if is_main_thread and prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            # stop() and wait_idle() wait up to 5 s for an in-flight run; if a long scrape
+            # is still running on its daemon thread when shutdown returns, the next run's
+            # startup recovery closes any leftover 'running' row as failed/interrupted.
             if scheduler is not None:
                 scheduler.stop()
             run_trigger.wait_idle(timeout=5.0)

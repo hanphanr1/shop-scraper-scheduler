@@ -103,7 +103,12 @@ class IntervalScheduler:
             thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Signal the scheduler to stop and wait for its thread to finish."""
+        """Signal the scheduler to stop and wait up to ``timeout`` seconds for its thread.
+
+        If a job is mid-execution and takes longer than ``timeout`` seconds, ``stop()``
+        returns while the daemon thread finishes or exits with the process; any run row
+        left in ``running`` state is closed as ``failed`` / ``interrupted`` on the next run.
+        """
         self._stop_event.set()
         with self._state_lock:
             thread = self._thread

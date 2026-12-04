@@ -673,3 +673,101 @@ def test_cli_value_error_inside_run_exits_1_without_echoing_text(
     assert secret_detail not in captured.out
     assert secret_detail not in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_cli_serve_sigterm_inprocess_runs_cleanup_and_restores_handler(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import signal
+
+    import uvicorn
+
+    _base_env(monkeypatch, tmp_path)
+    _mock_robots_client(monkeypatch)
+    ok_html = render_catalogue(_two_products(), date(2026, 1, 1), complete=True)
+
+    @contextmanager
+    def _stub_cm() -> Iterator[PageSource]:
+        yield _StubSource([RenderedPage(html=ok_html, final_url="http://127.0.0.1:8611/")])
+
+    monkeypatch.setattr(cli_mod, "_build_source_factory", lambda _s, _sl, _r: _stub_cm)
+
+    stopped: list[bool] = []
+    real_scheduler_cls = cli_mod.IntervalScheduler
+
+    class _ObservedScheduler(real_scheduler_cls):
+        def stop(self, timeout: float = 5.0) -> None:
+            super().stop(timeout=timeout)
+            stopped.append(True)
+
+    monkeypatch.setattr(cli_mod, "IntervalScheduler", _ObservedScheduler)
+
+    prev_handler = signal.getsignal(signal.SIGTERM)
+
+    def _mock_run_raises_sigterm(self: uvicorn.Server, sockets: object = None) -> None:
+        _ = (self, sockets)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(uvicorn.Server, "run", _mock_run_raises_sigterm)
+    assert cli_mod.main(["serve", "--interval-seconds", "15"]) == 0
+    assert stopped == [True]
+    assert signal.getsignal(signal.SIGTERM) == prev_handler
+
+
+def test_cli_serve_sigterm_subprocess_exits_cleanly_with_code_0(tmp_path: Path) -> None:
+    import os
+    import signal
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+
+    env = dict(os.environ)
+    env.update(
+        {
+            "SCRAPER_DATABASE_URL": f"sqlite:///{tmp_path / 'serve.db'}",
+            "SCRAPER_DATA_DIR": str(tmp_path / "data"),
+            "SCRAPER_EXPORT_DIR": str(tmp_path / "exports"),
+            "SCRAPER_DASHBOARD_HOST": "127.0.0.1",
+            "SCRAPER_DASHBOARD_PORT": str(port),
+        }
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "shop_scraper", "serve", "--no-scheduler"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 8.0
+        ready = False
+        with httpx.Client(timeout=0.5) as client:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    resp = client.get(f"http://127.0.0.1:{port}/healthz")
+                    if resp.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.05)
+        assert ready, f"serve did not become ready (rc={proc.poll()}, err={proc.stderr})"
+
+        proc.send_signal(signal.SIGTERM)
+        exit_code = proc.wait(timeout=8.0)
+        assert exit_code == 0, f"expected exit 0 on SIGTERM, got {exit_code}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
