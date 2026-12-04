@@ -14,6 +14,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from shop_scraper.db.models import Change, Observation, Product
+
 _UTF8_BOM: Final[bytes] = b"\xef\xbb\xbf"
 _FORMULA_LEAD_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@", "\t", "\r"})
 _FORMULA_TRIGGER_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@"})
@@ -213,3 +218,114 @@ def _atomic_write_bytes(target_path: Path, payload: bytes) -> None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
         raise ExportError(f"failed to write CSV {target_path.name}: {exc}") from None
+
+
+def _ensure_export_dir(out_dir: Path | str) -> Path:
+    directory = Path(out_dir)
+    if directory.exists() and not directory.is_dir():
+        raise ExportError(f"export directory path is not a directory: {directory.name}")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ExportError(f"failed to create export directory: {exc}") from None
+    return directory
+
+
+def _write_append_only_csv(
+    path: Path,
+    header: Sequence[str],
+    existing: tuple[bytes, set[int]] | None,
+    new_rows: Sequence[Sequence[str]],
+) -> int:
+    if existing is None:
+        payload = format_csv_rows([header, *new_rows])
+        _atomic_write_bytes(path, payload)
+        return len(new_rows)
+    if not new_rows:
+        return 0
+    existing_bytes, _ = existing
+    separator = b"\n" if existing_bytes and not existing_bytes.endswith(b"\n") else b""
+    payload = existing_bytes + separator + format_csv_rows(new_rows)
+    _atomic_write_bytes(path, payload)
+    return len(new_rows)
+
+
+def _export_observations_with_state(
+    session: Session,
+    path: Path,
+    existing: tuple[bytes, set[int]] | None,
+) -> int:
+    existing_keys = existing[1] if existing is not None else set()
+    rows = session.scalars(select(Observation).order_by(Observation.id.asc())).all()
+    new_rows: list[list[str]] = []
+    for obs in rows:
+        if obs.id in existing_keys:
+            continue
+        new_rows.append(
+            [
+                str(obs.id),
+                str(obs.run_id),
+                format_iso_date(obs.obs_day),
+                format_utc_timestamp(obs.observed_at),
+                neutralize_formula(obs.product_id),
+                neutralize_formula(obs.title),
+                neutralize_formula(obs.brand),
+                str(obs.price_minor),
+                format_price_decimal(obs.price_minor),
+                neutralize_formula(obs.currency),
+                neutralize_formula(obs.stock),
+                neutralize_formula(obs.url),
+            ]
+        )
+    return _write_append_only_csv(path, OBSERVATIONS_HEADER, existing, new_rows)
+
+
+def _export_changes_with_state(
+    session: Session,
+    path: Path,
+    existing: tuple[bytes, set[int]] | None,
+) -> int:
+    existing_keys = existing[1] if existing is not None else set()
+    stmt = (
+        select(Change, Product.title)
+        .join(Product, Change.product_id == Product.product_id)
+        .order_by(Change.id.asc())
+    )
+    rows = session.execute(stmt).all()
+    new_rows: list[list[str]] = []
+    for change, product_title in rows:
+        if change.id in existing_keys:
+            continue
+        new_rows.append(
+            [
+                str(change.id),
+                str(change.run_id),
+                format_iso_date(change.obs_day),
+                format_utc_timestamp(change.created_at),
+                neutralize_formula(change.product_id),
+                neutralize_formula(product_title),
+                neutralize_formula(change.kind),
+                "" if change.old_price_minor is None else str(change.old_price_minor),
+                "" if change.new_price_minor is None else str(change.new_price_minor),
+                format_pct_change(change.pct_change_bp),
+                "" if change.old_stock is None else neutralize_formula(change.old_stock),
+                "" if change.new_stock is None else neutralize_formula(change.new_stock),
+            ]
+        )
+    return _write_append_only_csv(path, CHANGES_HEADER, existing, new_rows)
+
+
+def export_observations(session: Session, out_dir: Path | str) -> int:
+    """Append missing observations to ``observations.csv`` in ascending id order."""
+    directory = _ensure_export_dir(out_dir)
+    path = directory / "observations.csv"
+    existing = validate_existing_csv(path, OBSERVATIONS_HEADER, read_keys=True)
+    return _export_observations_with_state(session, path, existing)
+
+
+def export_changes(session: Session, out_dir: Path | str) -> int:
+    """Append missing changes to ``changes.csv`` in ascending id order."""
+    directory = _ensure_export_dir(out_dir)
+    path = directory / "changes.csv"
+    existing = validate_existing_csv(path, CHANGES_HEADER, read_keys=True)
+    return _export_changes_with_state(session, path, existing)

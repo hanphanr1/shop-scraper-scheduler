@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from sqlalchemy.orm import Session
+from tests.storage.builders import make_record, seed_day
 
+from shop_scraper.clock import FixedClock
 from shop_scraper.export.csv_export import (
     CHANGES_HEADER,
     LATEST_PRICES_HEADER,
     OBSERVATIONS_HEADER,
     ExportError,
+    export_changes,
+    export_observations,
     format_iso_date,
     format_pct_change,
     format_price_decimal,
@@ -19,6 +26,7 @@ from shop_scraper.export.csv_export import (
     neutralize_formula,
     validate_existing_csv,
 )
+from shop_scraper.schemas import StockState
 
 
 def test_csv_headers_match_spec_exact_column_order() -> None:
@@ -181,3 +189,173 @@ def test_validate_existing_csv_handles_missing_valid_and_invalid_files(tmp_path:
     bad_width.write_text(header_line + "1,2,3\n", encoding="utf-8")
     with pytest.raises(ExportError, match="column"):
         validate_existing_csv(bad_width, OBSERVATIONS_HEADER, read_keys=True)
+
+
+def test_export_observations_append_only_idempotent_and_formula_safe(
+    session: Session,
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock(start=datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC), step=timedelta(seconds=5))
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record(
+                "P0001",
+                title='=HYPERLINK("http://127.0.0.1/")',
+                brand='Northwind, "Alpine"',
+                price_minor=1999,
+                stock=StockState.IN_STOCK,
+            ),
+            make_record(
+                "P0002",
+                title="+Summit Jacket",
+                brand="@Bluefern",
+                price_minor=129900,
+                stock=StockState.LOW_STOCK,
+            ),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    out_dir = tmp_path / "exports"
+    appended1 = export_observations(session, out_dir)
+    assert appended1 == 2
+
+    obs_path = out_dir / "observations.csv"
+    bytes_day1 = obs_path.read_bytes()
+    assert not bytes_day1.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" not in bytes_day1
+
+    rows_day1 = list(csv.reader(io.StringIO(bytes_day1.decode("utf-8"), newline="")))
+    assert rows_day1[0] == list(OBSERVATIONS_HEADER)
+    assert len(rows_day1) == 3
+    assert [int(r[0]) for r in rows_day1[1:]] == sorted(int(r[0]) for r in rows_day1[1:])
+    assert rows_day1[1][4] == "P0001"
+    assert rows_day1[1][5] == '\'=HYPERLINK("http://127.0.0.1/")'
+    assert rows_day1[1][6] == 'Northwind, "Alpine"'
+    assert rows_day1[1][7] == "1999"
+    assert rows_day1[1][8] == "19.99"
+    assert rows_day1[1][9] == "EUR"
+    assert rows_day1[1][10] == "in_stock"
+    assert rows_day1[2][5] == "'+Summit Jacket"
+    assert rows_day1[2][6] == "'@Bluefern"
+    assert rows_day1[2][8] == "1299.00"
+
+    # Second export without new data is byte-identical.
+    appended_repeat = export_observations(session, out_dir)
+    assert appended_repeat == 0
+    assert obs_path.read_bytes() == bytes_day1
+
+    # Add a second day -> old file is an exact byte prefix of the new file.
+    seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record("P0001", price_minor=1699, stock=StockState.IN_STOCK),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    appended2 = export_observations(session, out_dir)
+    assert appended2 == 1
+    bytes_day2 = obs_path.read_bytes()
+    assert bytes_day2.startswith(bytes_day1)
+    assert len(bytes_day2) > len(bytes_day1)
+
+    rows_day2 = list(csv.reader(io.StringIO(bytes_day2.decode("utf-8"), newline="")))
+    assert len(rows_day2) == 4
+    assert [int(r[0]) for r in rows_day2[1:]] == sorted(int(r[0]) for r in rows_day2[1:])
+
+
+def test_export_changes_append_only_prefix_numeric_pct_exempt_and_idempotent(
+    session: Session,
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock(start=datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC), step=timedelta(seconds=5))
+    seed_day(
+        session,
+        date(2026, 1, 1),
+        [
+            make_record(
+                "P0001",
+                title="-Trailhead Beanie",
+                price_minor=2000,
+                stock=StockState.OUT_OF_STOCK,
+            ),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    out_dir = tmp_path / "exports"
+    assert export_changes(session, out_dir) == 1
+    chg_path = out_dir / "changes.csv"
+    bytes_day1 = chg_path.read_bytes()
+
+    # Exporting again is byte-identical.
+    assert export_changes(session, out_dir) == 0
+    assert chg_path.read_bytes() == bytes_day1
+
+    # Day 2: price drop (-15.00%) and back_in_stock.
+    seed_day(
+        session,
+        date(2026, 1, 2),
+        [
+            make_record(
+                "P0001",
+                title="-Trailhead Beanie",
+                price_minor=1700,
+                stock=StockState.IN_STOCK,
+            ),
+        ],
+        clock=clock,
+    )
+    session.commit()
+
+    assert export_changes(session, out_dir) == 2
+    bytes_day2 = chg_path.read_bytes()
+    assert bytes_day2.startswith(bytes_day1)
+
+    rows = list(csv.reader(io.StringIO(bytes_day2.decode("utf-8"), newline="")))
+    assert rows[0] == list(CHANGES_HEADER)
+    assert len(rows) == 4
+    assert [int(r[0]) for r in rows[1:]] == sorted(int(r[0]) for r in rows[1:])
+
+    by_kind = {r[6]: r for r in rows[1:]}
+    price_down_row = by_kind["price_down"]
+    # Title is formula-neutralised; generated negative pct_change is exempt.
+    assert price_down_row[5] == "'-Trailhead Beanie"
+    assert price_down_row[7] == "2000"
+    assert price_down_row[8] == "1700"
+    assert price_down_row[9] == "-15.00"
+    assert price_down_row[10] == ""
+    assert price_down_row[11] == ""
+
+    back_row = by_kind["back_in_stock"]
+    assert back_row[7] == ""
+    assert back_row[8] == ""
+    assert back_row[9] == ""
+    assert back_row[10] == "out_of_stock"
+    assert back_row[11] == "in_stock"
+
+
+def test_export_empty_database_writes_headers_and_stays_idempotent(
+    session: Session,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "empty_exports"
+    assert export_observations(session, out_dir) == 0
+    assert export_changes(session, out_dir) == 0
+
+    obs_bytes = (out_dir / "observations.csv").read_bytes()
+    chg_bytes = (out_dir / "changes.csv").read_bytes()
+    assert obs_bytes == (",".join(OBSERVATIONS_HEADER) + "\n").encode("utf-8")
+    assert chg_bytes == (",".join(CHANGES_HEADER) + "\n").encode("utf-8")
+
+    assert export_observations(session, out_dir) == 0
+    assert export_changes(session, out_dir) == 0
+    assert (out_dir / "observations.csv").read_bytes() == obs_bytes
+    assert (out_dir / "changes.csv").read_bytes() == chg_bytes
