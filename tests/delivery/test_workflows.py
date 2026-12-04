@@ -71,6 +71,7 @@ def test_all_workflows_pin_actions_permissions_and_images() -> None:
                 assert ":" in image or "@sha256:" in image
 
         uses_count = 0
+        checkout_count = 0
         for job_name, step in _all_steps(data):
             uses = step.get("uses")
             if uses is None:
@@ -79,9 +80,16 @@ def test_all_workflows_pin_actions_permissions_and_images() -> None:
             assert SHA_PIN_RE.match(str(uses)), (
                 f"{wf_path.name}:{job_name} action not pinned to 40-hex SHA: {uses!r}"
             )
+            if str(uses).startswith("actions/checkout@"):
+                checkout_count += 1
+                step_with = step.get("with") or {}
+                assert step_with.get("persist-credentials") is False, (
+                    f"{wf_path.name}:{job_name} checkout must set persist-credentials: false"
+                )
             if str(uses).startswith("astral-sh/setup-uv@"):
                 assert step["with"]["version"] == "0.13.12"
         assert uses_count >= 2
+        assert checkout_count >= 1
 
 
 def test_ci_workflow_defines_check_browser_integration_and_compose_jobs() -> None:
