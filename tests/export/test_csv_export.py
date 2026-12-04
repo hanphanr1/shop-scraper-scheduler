@@ -540,3 +540,30 @@ def test_export_dir_creation_failure_does_not_echo_path(tmp_path: Path, session:
     with pytest.raises(ExportError) as exc_info:
         export_all(session, blocker / "nested")
     assert str(tmp_path) not in str(exc_info.value)
+
+
+def _obs_line(key: str) -> str:
+    return f"{key},1,2026-01-01,2026-01-01T00:00:00Z,P0001,A,B,100,1.00,EUR,in_stock,http://127.0.0.1/\n"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["+5", "-5", " 5", "5 ", "1_000", "0", "007", "٣", "9223372036854775808", "9" * 5000],
+)
+def test_validate_existing_csv_rejects_non_canonical_or_oversized_keys(
+    tmp_path: Path, key: str
+) -> None:
+    path = tmp_path / "observations.csv"
+    path.write_text(",".join(OBSERVATIONS_HEADER) + "\n" + _obs_line(key), encoding="utf-8")
+    with pytest.raises(ExportError, match="invalid integer key on row 2") as exc_info:
+        validate_existing_csv(path, OBSERVATIONS_HEADER, read_keys=True)
+    assert len(str(exc_info.value)) < 120
+
+
+def test_validate_existing_csv_accepts_largest_bigint_key(tmp_path: Path) -> None:
+    path = tmp_path / "observations.csv"
+    key = "9223372036854775807"
+    path.write_text(",".join(OBSERVATIONS_HEADER) + "\n" + _obs_line(key), encoding="utf-8")
+    parsed = validate_existing_csv(path, OBSERVATIONS_HEADER, read_keys=True)
+    assert parsed is not None
+    assert parsed[1] == {2**63 - 1}

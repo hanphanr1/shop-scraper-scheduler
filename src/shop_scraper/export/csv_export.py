@@ -6,6 +6,7 @@ import contextlib
 import csv
 import io
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ _FORMULA_LEAD_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@", "\t"
 _FORMULA_TRIGGER_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@"})
 _TWO_DECIMALS: Final[Decimal] = Decimal("0.01")
 _HUNDRED: Final[Decimal] = Decimal(100)
+_KEY_RE: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_KEY: Final[int] = 2**63 - 1
 
 OBSERVATIONS_HEADER: Final[tuple[str, ...]] = (
     "observation_id",
@@ -191,13 +194,11 @@ def validate_existing_csv(
                     f"malformed CSV row {line_idx} in {path.name}: unexpected column count"
                 )
             raw_key = row[0]
-            if not raw_key or not raw_key.isascii():
+            # Canonical positive ids only, width-capped before int(): ASCII digits, no sign,
+            # no leading zero, no whitespace or underscores, and within BIGINT range.
+            if _KEY_RE.fullmatch(raw_key) is None or int(raw_key) > _MAX_KEY:
                 raise ExportError(f"invalid integer key on row {line_idx} in {path.name}")
-            try:
-                key = int(raw_key)
-            except ValueError:
-                raise ExportError(f"invalid integer key on row {line_idx} in {path.name}") from None
-            keys.add(key)
+            keys.add(int(raw_key))
 
     return raw_bytes, keys
 
