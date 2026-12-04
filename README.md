@@ -130,7 +130,7 @@ make format            # uv run ruff format . && uv run ruff check --fix .
 make typecheck         # uv run mypy src
 make test              # uv run pytest -q -n auto -m "not browser and not integration"
 make e2e               # uv run pytest -q -m browser -p no:xdist
-make test-integration  # Start Compose Postgres and run -m integration
+make test-integration  # Requires Docker: start Compose Postgres and run -m integration
 make screenshots       # Capture dashboard and demo-shop screenshots
 scripts/check_commits.sh main..HEAD
 ```
@@ -141,9 +141,27 @@ scripts/check_commits.sh main..HEAD
 
 `make demo-offline` executes a 9-step deterministic verification against the bundled demo shop and mock chat API: baseline day 0 ingest, day 1 ground-truth change detection and alerts, day 2 error-burst + latency recovery with in-page retries, day 3 transient missing-price + reorder retry, day 4 alert retries and dead-letter transition, idempotent day 4 re-run, day 5 persistent missing-price partial run followed by a clean recovery run, concurrent lock rejection, and CSV-to-DB row parity. Running it twice in a row produces byte-identical summaries.
 
-<!-- PHASE-B:DEMO-OUTPUT -->
-> _Phase B placeholder: the real summary output captured in `docs/demo-output.txt` from `make demo-offline` will be embedded here once the CLI/demo pipeline lands._
-<!-- /PHASE-B:DEMO-OUTPUT -->
+Captured verbatim in [`docs/demo-output.txt`](docs/demo-output.txt) from `make demo-offline`:
+
+```text
+Offline Demo Summary (seed=20260101, catalogue=60)
+Step | Scenario           | Day | Status   | Att | Retry | Ins | Rej | Chg | Sent | Dead | Notes
+-----+--------------------+-----+----------+-----+-------+-----+-----+-----+------+------+-----------------------------------
+1    | day0-baseline      | 0   | success  | 1   | 0     | 52  | 0   | 52  | 0    | 0    | baseline new_product, 0 alerts
+2    | day1-changes       | 1   | success  | 1   | 0     | 52  | 0   | 18  | 6    | 0    | ground-truth + alerts delivered
+3    | day2-fault-burst   | 2   | success  | 1   | 1     | 51  | 0   | 17  | 4    | 0    | recovered via in-page retry
+4    | day3-reorder-retry | 3   | success  | 2   | 0     | 56  | 0   | 16  | 3    | 0    | merged clean in 2 attempts
+5    | day4-chat-faults   | 4   | success  | 1   | 0     | 57  | 0   | 22  | 2    | 1    | retried->sent + 1 dead-letter
+6    | day4-idempotent    | 4   | success  | 1   | 0     | 0   | 0   | 0   | 0    | 0    | 0 new rows/export bytes
+7    | day5-partial       | 5   | partial  | 2   | 0     | 55  | 1   | 21  | 9    | 0    | 1 missing_price reject, 0 removals
+7    | day5-recovery      | 5   | success  | 1   | 0     | 1   | 0   | 2   | 1    | 0    | 1 missing product + removals
+8    | lock-busy-check    | -   | refused  | 0   | 0     | 0   | 0   | 0   | 0    | 0    | concurrent run blocked by flock
+9    | csv-parity-check   | -   | verified | 0   | 0     | 0   | 0   | 0   | 0    | 0    | obs=324 chg=148 latest=60
+
+Totals: runs=8 products=60 observations=324 changes=148 alerts_sent=25 alerts_dead=1
+CSV parity: observations.csv=324 changes.csv=148 latest_prices.csv=60 lock_refused=yes
+Result: PASS (all 9 AC24 checks verified)
+```
 
 ---
 
@@ -151,9 +169,33 @@ scripts/check_commits.sh main..HEAD
 
 Generated reproducibly from a real offline demo run via `make screenshots` at `1280x800` into `docs/screenshots/`:
 
-<!-- PHASE-B:SCREENSHOTS -->
-> _Phase B placeholder: dashboard and demo-shop screenshots (`runs`, `run_detail`, `products`, `product_detail`, `changes`, `alerts`, and `demo_shop` catalogue) will be captured and embedded here in Phase B._
-<!-- /PHASE-B:SCREENSHOTS -->
+### Run History Dashboard
+
+![Run history list showing success and partial demo runs](docs/screenshots/runs.png)
+
+### Run Detail (Partial Run with Reject and Changes)
+
+![Run detail view with counts, missing_price reject, and detected changes](docs/screenshots/run-detail.png)
+
+### Products Catalogue with SVG Sparklines
+
+![Products list with server-rendered SVG price sparklines](docs/screenshots/products.png)
+
+### Product Detail and Price History
+
+![Product detail page showing multi-day price history table and sparkline](docs/screenshots/product-detail.png)
+
+### Changes Feed
+
+![Changes feed displaying price changes, stock transitions, and removals](docs/screenshots/changes.png)
+
+### Alerts Delivery and Dead-Letter Status
+
+![Alerts page showing sent alerts with retry counts and dead-letter status](docs/screenshots/alerts.png)
+
+### Bundled Self-Hosted Demo Shop
+
+![Bundled self-hosted JavaScript-rendered demo shop catalogue](docs/screenshots/demo-shop.png)
 
 ---
 

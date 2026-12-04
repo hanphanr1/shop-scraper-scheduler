@@ -1,0 +1,17 @@
+Offline Demo Summary (seed=20260101, catalogue=60)
+Step | Scenario           | Day | Status   | Att | Retry | Ins | Rej | Chg | Sent | Dead | Notes
+-----+--------------------+-----+----------+-----+-------+-----+-----+-----+------+------+-----------------------------------
+1    | day0-baseline      | 0   | success  | 1   | 0     | 52  | 0   | 52  | 0    | 0    | baseline new_product, 0 alerts
+2    | day1-changes       | 1   | success  | 1   | 0     | 52  | 0   | 18  | 6    | 0    | ground-truth + alerts delivered
+3    | day2-fault-burst   | 2   | success  | 1   | 1     | 51  | 0   | 17  | 4    | 0    | recovered via in-page retry
+4    | day3-reorder-retry | 3   | success  | 2   | 0     | 56  | 0   | 16  | 3    | 0    | merged clean in 2 attempts
+5    | day4-chat-faults   | 4   | success  | 1   | 0     | 57  | 0   | 22  | 2    | 1    | retried->sent + 1 dead-letter
+6    | day4-idempotent    | 4   | success  | 1   | 0     | 0   | 0   | 0   | 0    | 0    | 0 new rows/export bytes
+7    | day5-partial       | 5   | partial  | 2   | 0     | 55  | 1   | 21  | 9    | 0    | 1 missing_price reject, 0 removals
+7    | day5-recovery      | 5   | success  | 1   | 0     | 1   | 0   | 2   | 1    | 0    | 1 missing product + removals
+8    | lock-busy-check    | -   | refused  | 0   | 0     | 0   | 0   | 0   | 0    | 0    | concurrent run blocked by flock
+9    | csv-parity-check   | -   | verified | 0   | 0     | 0   | 0   | 0   | 0    | 0    | obs=324 chg=148 latest=60
+
+Totals: runs=8 products=60 observations=324 changes=148 alerts_sent=25 alerts_dead=1
+CSV parity: observations.csv=324 changes.csv=148 latest_prices.csv=60 lock_refused=yes
+Result: PASS (all 9 AC24 checks verified)
