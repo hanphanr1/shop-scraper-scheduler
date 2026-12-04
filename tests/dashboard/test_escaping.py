@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from shop_scraper.dashboard.app import TEMPLATES_DIR
-from tests.storage.builders import make_record, seed_day
+from tests.storage.builders import make_alert, make_record, seed_day
 
 _SCRIPT_TAG = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
 _STYLE_TAG = re.compile(r"<style\b", re.IGNORECASE)
@@ -36,20 +36,24 @@ def test_templates_have_no_inline_active_content() -> None:
 
 def test_stored_markup_title_is_escaped(session: Session, client: TestClient) -> None:
     hostile = "<script>alert(1)</script>"
-    seed_day(
+    run, _stats, changes = seed_day(
         session,
         date(2026, 1, 1),
         [make_record("P0001", title=hostile, brand="Northwind Gear")],
     )
+    make_alert(session, changes[0])
     session.commit()
 
-    pages = [
-        client.get("/products"),
-        client.get("/products/P0001"),
-        client.get("/changes"),
-        client.get("/runs"),
+    # The runs list has no product title. Every page that renders one must escape it.
+    paths = [
+        "/products",
+        "/products/P0001",
+        "/changes",
+        "/alerts",
+        f"/runs/{run.id}",
     ]
-    for response in pages:
-        assert response.status_code == 200
-        assert hostile not in response.text
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert hostile not in response.text, path
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text, path
