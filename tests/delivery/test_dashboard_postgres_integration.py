@@ -10,16 +10,17 @@ import os
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 from tests.storage.builders import make_alert, make_record, seed_day
 from tests.storage.test_postgres_integration import (
-    _bind_isolated_schema,
+    _SCHEMA_NAME_RE,
     _make_test_schema_name,
     _validated_postgres_url,
 )
@@ -33,6 +34,24 @@ from shop_scraper.db.models import Run
 from shop_scraper.schemas import AlertStatus, RunStatus, RunTrigger, StockState, TriggerOutcome
 
 pytestmark = pytest.mark.integration
+
+
+def _bind_isolated_pg_schema(engine: Engine, schema_name: str) -> Engine:
+    """Bind PostgreSQL connections to an isolated schema with a clean idle transaction state."""
+    if _SCHEMA_NAME_RE.fullmatch(schema_name) is None:
+        raise ValueError("invalid test schema identifier")
+
+    def _set_search_path(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(f'SET search_path TO "{schema_name}"')
+        finally:
+            cursor.close()
+        dbapi_connection.commit()
+
+    event.listen(engine, "connect", _set_search_path)
+    engine.dispose()
+    return engine.execution_options(schema_translate_map={None: schema_name})
 
 
 @pytest.fixture
@@ -51,7 +70,7 @@ def pg_session_factory() -> Iterator[sessionmaker[Session]]:
             conn.execute(CreateSchema(schema_name, if_not_exists=False))
         schema_created = True
 
-        scoped_engine = _bind_isolated_schema(engine, schema_name)
+        scoped_engine = _bind_isolated_pg_schema(engine, schema_name)
         init_db(scoped_engine)
         yield make_session_factory(scoped_engine)
     finally:
