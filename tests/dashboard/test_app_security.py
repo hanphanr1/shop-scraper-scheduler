@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import sys
@@ -13,8 +14,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from shop_scraper.config import Settings
-from shop_scraper.dashboard.app import create_app, run_dashboard
+from shop_scraper.dashboard.app import SecurityHeadersMiddleware, create_app, run_dashboard
 from shop_scraper.db.engine import make_session_factory
+from shop_scraper.logging_setup import configure_logging
 from shop_scraper.schemas import TriggerOutcome
 
 CSP = (
@@ -176,3 +178,61 @@ def test_run_dashboard_refuses_non_loopback_and_redacts_uvicorn_tracebacks(
     assert "RuntimeError" in output
     assert "/bot[REDACTED]" in output
     assert token not in output
+
+
+def test_security_headers_middleware_logs_unexpected_exception_without_secret(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "synth-mw-token-778899"
+
+    async def explode(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        _ = (scope, receive, send)
+        raise RuntimeError(f"upstream failed at http://127.0.0.1:8612/bot{secret}/sendMessage")
+
+    root = logging.getLogger()
+    saved_handlers = [
+        (handler, list(handler.filters), handler.formatter) for handler in root.handlers
+    ]
+    configure_logging("INFO")
+    caplog.set_level(logging.ERROR, logger="shop_scraper.dashboard.app")
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    messages: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/boom",
+        "raw_path": b"/boom",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 1234),
+        "server": ("127.0.0.1", 8610),
+    }
+    try:
+        asyncio.run(SecurityHeadersMiddleware(explode)(scope, receive, send))
+    finally:
+        for handler, filters, formatter in saved_handlers:
+            handler.filters = list(filters)
+            handler.setFormatter(formatter)
+        root.handlers = [handler for handler, _filters, _formatter in saved_handlers]
+
+    status = next(
+        message["status"] for message in messages if message["type"] == "http.response.start"
+    )
+    body = b"".join(
+        message.get("body", b"") for message in messages if message["type"] == "http.response.body"
+    )
+    assert status == 500
+    assert body == b"Internal error"
+    assert secret.encode() not in body
+    assert "RuntimeError" in caplog.text
+    assert "/bot[REDACTED]/sendMessage" in caplog.text
+    assert secret not in caplog.text

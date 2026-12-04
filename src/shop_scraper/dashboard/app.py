@@ -36,6 +36,7 @@ _PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = _PACKAGE_DIR / "templates"
 STATIC_DIR = _PACKAGE_DIR / "static"
 FAVICON_PATH = STATIC_DIR / "favicon.svg"
+logger = logging.getLogger(__name__)
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -134,6 +135,7 @@ class SecurityHeadersMiddleware:
         try:
             await self.app(scope, receive, send_with_headers)
         except Exception:
+            logger.exception("unhandled dashboard error")
             if started:
                 raise
             response = HTMLResponse("Internal error", status_code=500)
