@@ -204,9 +204,9 @@ def test_invalid_timeout_is_rejected(chat_http: TestClient, timeout: float) -> N
     [
         "ftp://127.0.0.1:8612",
         "http://user:marker@127.0.0.1:8612",
-        "http://user:marker@127.0.0.1／path",
+        "http://user:marker@127.0.0.1" + "\uff0f" + "path",
         "http://127.0.0.1:8612?x=1",
-        "http://[::1",
+        "http://" + "[::1",
         "",
     ],
 )
