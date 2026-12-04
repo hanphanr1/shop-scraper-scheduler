@@ -268,11 +268,19 @@ def test_validate_redacts_credential_patterns_in_accepted_and_rejected_display_f
             product_id="P0306",
             title="Beanie Bearer synth-disp-marker-881",
         ),
+        _make_item(
+            product_id="P0308",
+            title="Beanie api_key: synth-disp-marker-881",
+        ),
+        _make_item(
+            product_id="P0309",
+            title="Note: trail ready",
+        ),
     ]
     rejected_case = _make_item(
         product_id="P0307",
         price_text=None,
-        title="Item api_key=synth-disp-marker-881",
+        title="Item api_key: synth-disp-marker-881",
         brand="Brand user:synth-disp-marker-881@127.0.0.1",
     )
 
@@ -285,6 +293,9 @@ def test_validate_redacts_credential_patterns_in_accepted_and_rejected_display_f
         for field_val in rec.model_dump().values():
             assert marker not in str(field_val)
         assert marker not in repr(rec)
+    by_id = {rec.product_id: rec for rec in records}
+    assert "[REDACTED]" in by_id["P0308"].title
+    assert by_id["P0309"].title == "Note: trail ready"
 
     assert marker not in (rejects[0].product_id or "")
     assert marker not in rejects[0].detail

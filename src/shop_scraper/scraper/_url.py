@@ -23,7 +23,7 @@ _BARE_USERINFO_RE: Final[re.Pattern[str]] = re.compile(
 _CREDENTIAL_KV_RE: Final[re.Pattern[str]] = re.compile(
     r"""(\b(?:token|api[_-]?key|secret|password|passwd|pwd|auth(?:orization)?|"""
     r"""access[_-]?token|refresh[_-]?token|session(?:[_-]?id)?|credential|"""
-    r"""client[_-]?secret|private[_-]?key)\s*=\s*)[^\s&;,"'<>#]+""",
+    r"""client[_-]?secret|private[_-]?key)\s*[:=]\s*)[^\s&;,"'<>#]+""",
     re.IGNORECASE,
 )
 _BEARER_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
