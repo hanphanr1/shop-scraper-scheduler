@@ -52,6 +52,8 @@ def test_token_never_leaks_across_alert_pipeline(
     tmp_path: Path, session: Session, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    caplog.set_level(logging.DEBUG, logger="httpcore")
     settings = make_alert_settings(tmp_path, alert_max_attempts=2)
     clock = FixedClock(start=T0)
     rng = random.Random(3)
@@ -105,7 +107,7 @@ def test_token_never_leaks_across_alert_pipeline(
     for csv_path in sorted(export_dir.glob("*.csv")):
         assert CHAT_TOKEN.encode() not in csv_path.read_bytes()
 
-    assert caplog.records
+    assert "/bot[REDACTED]/sendMessage" in caplog.text
     assert CHAT_TOKEN not in caplog.text
     for record in caplog.records:
         assert CHAT_TOKEN not in record.getMessage()

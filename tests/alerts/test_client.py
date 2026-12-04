@@ -237,16 +237,42 @@ def test_repr_and_attributes_never_expose_token(chat_http: TestClient) -> None:
         assert CHAT_TOKEN not in str(value)
 
 
+class _ListHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
 def test_send_never_logs_token_even_at_debug(
-    chat_app: FastAPI, chat_http: TestClient, caplog: pytest.LogCaptureFixture
+    chat_app: FastAPI,
+    chat_http: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    request: pytest.FixtureRequest,
 ) -> None:
+    # Pin the HTTP client loggers: configure_logging() elsewhere in the worker sets them to WARNING.
     caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    caplog.set_level(logging.DEBUG, logger="httpcore")
+    # Records reaching a handler on the httpx logger itself have not passed any root handler
+    # yet, so only the client's logger-level redaction can have cleaned them.
+    direct = _ListHandler()
+    httpx_logger = logging.getLogger("httpx")
+    httpx_logger.addHandler(direct)
+    request.addfinalizer(lambda: httpx_logger.removeHandler(direct))
     client = _client(chat_http)
     client.send("hello")
     chat_app.state.fail_plan.extend([503, 429])
     client.send("hello")
     client.send("hello")
     _client(chat_http, token="999:wrong-token").send("hello")
-    assert caplog.records, "httpx request logging should have been captured"
+    httpx_lines = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+    assert len(httpx_lines) == 4, "every request must be logged (redacted) by httpx"
+    assert all("/bot[REDACTED]/sendMessage" in line for line in httpx_lines)
     assert CHAT_TOKEN not in caplog.text
     assert "999:wrong-token" not in caplog.text
+    assert len(direct.messages) == 4
+    assert all("/bot[REDACTED]/sendMessage" in line for line in direct.messages)
+    assert not [m for m in direct.messages if CHAT_TOKEN in m or "999:wrong-token" in m]
