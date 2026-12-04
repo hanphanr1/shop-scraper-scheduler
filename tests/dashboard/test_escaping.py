@@ -8,9 +8,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
+from tests.storage.builders import make_alert, make_record, seed_day
 
 from shop_scraper.dashboard.app import TEMPLATES_DIR
-from tests.storage.builders import make_alert, make_record, seed_day
 
 _SCRIPT_TAG = re.compile(r"<script\b([^>]*)>", re.IGNORECASE)
 _STYLE_TAG = re.compile(r"<style\b", re.IGNORECASE)

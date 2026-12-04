@@ -1,6 +1,14 @@
 <section id="runs-region" class="panel">
   <div class="panel-head">
     <h1>Runs</h1>
+    <button
+      type="button"
+      class="btn"
+      id="run-now"
+      hx-post="/runs/trigger"
+      hx-target="#runs-list"
+      hx-swap="outerHTML"
+    >Run now</button>
   </div>
   <form class="filters" method="get" action="/runs">
     <label>Status
