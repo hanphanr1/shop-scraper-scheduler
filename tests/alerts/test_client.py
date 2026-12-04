@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from tests.alerts.conftest import CHAT_BASE_URL, CHAT_ID, CHAT_TOKEN
+from tests.alerts.conftest import ALLOWED_HOSTS, CHAT_BASE_URL, CHAT_ID, CHAT_TOKEN
 
 from mock_chat.app import create_app
 from shop_scraper.alerts.client import ChatClient, SendResult
@@ -29,7 +29,7 @@ def chat_http(chat_app: FastAPI) -> Iterator[TestClient]:
 
 
 def _client(http: httpx.Client, token: str = CHAT_TOKEN, timeout: float = 5.0) -> ChatClient:
-    return ChatClient(http, CHAT_BASE_URL, token, CHAT_ID, timeout)
+    return ChatClient(http, CHAT_BASE_URL, token, CHAT_ID, timeout, allowed_hosts=ALLOWED_HOSTS)
 
 
 def _assert_clean(result: SendResult) -> None:
@@ -56,7 +56,14 @@ def test_send_ok_records_message_and_returns_message_id(
 
 
 def test_secretstr_token_is_accepted(chat_http: TestClient) -> None:
-    client = ChatClient(chat_http, CHAT_BASE_URL + "/", SecretStr(CHAT_TOKEN), CHAT_ID, 5.0)
+    client = ChatClient(
+        chat_http,
+        CHAT_BASE_URL + "/",
+        SecretStr(CHAT_TOKEN),
+        CHAT_ID,
+        5.0,
+        allowed_hosts=ALLOWED_HOSTS,
+    )
     assert client.send("hello").ok is True
 
 
@@ -212,7 +219,7 @@ def test_invalid_timeout_is_rejected(chat_http: TestClient, timeout: float) -> N
 )
 def test_invalid_base_url_is_rejected_without_echo(chat_http: TestClient, base_url: str) -> None:
     with pytest.raises(ValueError) as exc_info:
-        ChatClient(chat_http, base_url, CHAT_TOKEN, CHAT_ID, 5.0)
+        ChatClient(chat_http, base_url, CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS)
     assert str(exc_info.value) == "invalid chat base URL"
     assert exc_info.value.__cause__ is None
     assert "marker" not in repr(exc_info.value)
@@ -276,3 +283,37 @@ def test_send_never_logs_token_even_at_debug(
     assert len(direct.messages) == 4
     assert all("/bot[REDACTED]/sendMessage" in line for line in direct.messages)
     assert not [m for m in direct.messages if CHAT_TOKEN in m or "999:wrong-token" in m]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://chat.example.com:8612", "http://127.0.0.2:8612", "http://LOCALHOST.example.test"],
+)
+def test_host_outside_allowlist_is_rejected_and_nothing_is_sent(base_url: str) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(ValueError) as exc_info:
+        ChatClient(http, base_url, CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS)
+    assert str(exc_info.value) == "chat host is not allowed"
+    assert exc_info.value.__cause__ is None
+    assert CHAT_TOKEN not in repr(exc_info.value)
+    assert calls == []
+
+
+@pytest.mark.parametrize("allowed", [(), ("",), ("chat.example.com",)])
+def test_empty_or_other_allowlist_rejects_loopback(allowed: tuple[str, ...]) -> None:
+    http = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200)))
+    with pytest.raises(ValueError, match="^chat host is not allowed$"):
+        ChatClient(http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=allowed)
+
+
+def test_allowlist_match_is_case_insensitive(chat_http: TestClient) -> None:
+    client = ChatClient(
+        chat_http, "http://LocalHost:8612", CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=["LOCALHOST"]
+    )
+    assert client.send("hello").ok is True

@@ -13,7 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from tests.alerts.conftest import CHAT_BASE_URL, CHAT_ID, CHAT_TOKEN, make_alert_settings
+from tests.alerts.conftest import (
+    ALLOWED_HOSTS,
+    CHAT_BASE_URL,
+    CHAT_ID,
+    CHAT_TOKEN,
+    make_alert_settings,
+)
 from tests.storage.builders import make_record, seed_day
 
 from mock_chat.app import create_app
@@ -74,13 +80,33 @@ def test_token_never_leaks_across_alert_pipeline(
     chat_app = create_app(CHAT_TOKEN)
     with TestClient(chat_app, base_url=CHAT_BASE_URL) as chat_http:
         senders: list[object] = [
-            ChatClient(_leaky_transport(httpx.ConnectError), CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 1),
-            ChatClient(_leaky_transport(httpx.ReadTimeout), CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 1),
+            ChatClient(
+                _leaky_transport(httpx.ConnectError),
+                CHAT_BASE_URL,
+                CHAT_TOKEN,
+                CHAT_ID,
+                1,
+                allowed_hosts=ALLOWED_HOSTS,
+            ),
+            ChatClient(
+                _leaky_transport(httpx.ReadTimeout),
+                CHAT_BASE_URL,
+                CHAT_TOKEN,
+                CHAT_ID,
+                1,
+                allowed_hosts=ALLOWED_HOSTS,
+            ),
             _RaisingSender(),
-            ChatClient(chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 1),
+            ChatClient(
+                chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 1, allowed_hosts=ALLOWED_HOSTS
+            ),
         ]
         chat_app.state.fail_plan.extend([503, 429, 500])
-        senders.append(ChatClient(chat_http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 1))
+        senders.append(
+            ChatClient(
+                chat_http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 1, allowed_hosts=ALLOWED_HOSTS
+            )
+        )
 
         for sender in senders:
             for _ in range(3):
@@ -121,13 +147,13 @@ def test_constructor_and_send_errors_never_contain_token() -> None:
     http = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200)))
     for bad_url in (f"http://{CHAT_TOKEN}@127.0.0.1:8612", f"http://127.0.0.1:8612?t={CHAT_TOKEN}"):
         with pytest.raises(ValueError) as url_exc:
-            ChatClient(http, bad_url, CHAT_TOKEN, CHAT_ID, 1)
+            ChatClient(http, bad_url, CHAT_TOKEN, CHAT_ID, 1, allowed_hosts=ALLOWED_HOSTS)
         assert CHAT_TOKEN not in str(url_exc.value)
         assert url_exc.value.__cause__ is None
         assert url_exc.value.__context__ is None or CHAT_TOKEN not in str(url_exc.value.__context__)
 
     with pytest.raises(ValueError) as token_exc:
-        ChatClient(http, CHAT_BASE_URL, CHAT_TOKEN + "/x", CHAT_ID, 1)
+        ChatClient(http, CHAT_BASE_URL, CHAT_TOKEN + "/x", CHAT_ID, 1, allowed_hosts=ALLOWED_HOSTS)
     assert CHAT_TOKEN not in str(token_exc.value)
 
 
@@ -141,7 +167,14 @@ def test_dispatch_logs_are_redacted_through_configured_handlers(
     _, _, changes = seed_day(session, date(2026, 1, 2), [make_record("P0001")])
     enqueue_alerts(session, changes, settings, clock)
 
-    sender = ChatClient(_leaky_transport(httpx.ConnectError), CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 1)
+    sender = ChatClient(
+        _leaky_transport(httpx.ConnectError),
+        CHAT_BASE_URL,
+        CHAT_TOKEN,
+        CHAT_ID,
+        1,
+        allowed_hosts=ALLOWED_HOSTS,
+    )
     stats = dispatch_due(session, sender, settings, clock, random.Random(1))
     assert stats.dead == 1
     assert "connection_error" in caplog.text

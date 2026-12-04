@@ -14,7 +14,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from tests.alerts.conftest import CHAT_BASE_URL, CHAT_ID, CHAT_TOKEN, make_alert_settings
+from tests.alerts.conftest import (
+    ALLOWED_HOSTS,
+    CHAT_BASE_URL,
+    CHAT_ID,
+    CHAT_TOKEN,
+    make_alert_settings,
+)
 from tests.storage.builders import make_record, seed_day
 
 from mock_chat.app import create_app
@@ -55,13 +61,17 @@ def test_postgres_enqueue_dispatch_requeue_cycle(pg_session: Session, tmp_path: 
 
     chat_app = create_app(CHAT_TOKEN)
     with TestClient(chat_app, base_url=CHAT_BASE_URL) as http:
-        wrong = ChatClient(http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0)
+        wrong = ChatClient(
+            http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS
+        )
         assert dispatch_due(pg_session, wrong, settings, clock, random.Random(1)).dead == 2
         pg_session.commit()
         assert requeue_dead(pg_session, clock) == 2
         pg_session.commit()
 
-        chat = ChatClient(http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 5.0)
+        chat = ChatClient(
+            http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS
+        )
         assert dispatch_due(pg_session, chat, settings, clock, random.Random(1)).sent == 2
         pg_session.commit()
 

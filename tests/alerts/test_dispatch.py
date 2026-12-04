@@ -12,7 +12,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from tests.alerts.conftest import CHAT_BASE_URL, CHAT_ID, CHAT_TOKEN, make_alert_settings
+from tests.alerts.conftest import (
+    ALLOWED_HOSTS,
+    CHAT_BASE_URL,
+    CHAT_ID,
+    CHAT_TOKEN,
+    make_alert_settings,
+)
 from tests.storage.builders import make_record, seed_day
 
 from mock_chat.app import create_app
@@ -45,7 +51,9 @@ def chat_http(chat_app: FastAPI) -> Iterator[TestClient]:
 
 @pytest.fixture
 def chat(chat_http: TestClient) -> ChatClient:
-    return ChatClient(chat_http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 5.0)
+    return ChatClient(
+        chat_http, CHAT_BASE_URL, CHAT_TOKEN, CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS
+    )
 
 
 @pytest.fixture
@@ -223,7 +231,9 @@ def test_permanent_failure_ends_dead_immediately(
 ) -> None:
     settings = make_alert_settings(tmp_path)
     (alert,) = _seed_alerts(session, settings, clock)
-    wrong = ChatClient(chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0)
+    wrong = ChatClient(
+        chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS
+    )
 
     stats = dispatch_due(session, wrong, settings, clock, rng)
     assert stats == DispatchStats(attempted=1, sent=0, retried=0, dead=1, pending=0)
@@ -261,7 +271,9 @@ def test_requeue_dead_makes_dead_letters_deliverable_again(
 ) -> None:
     settings = make_alert_settings(tmp_path)
     alerts = _seed_alerts(session, settings, clock, products=2)
-    wrong = ChatClient(chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0)
+    wrong = ChatClient(
+        chat_http, CHAT_BASE_URL, "999:wrong-token", CHAT_ID, 5.0, allowed_hosts=ALLOWED_HOSTS
+    )
     dispatch_due(session, wrong, settings, clock, rng)
     assert {a.status for a in alerts} == {AlertStatus.DEAD.value}
 

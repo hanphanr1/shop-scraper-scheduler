@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -17,7 +18,7 @@ import httpx
 from pydantic import SecretStr
 
 from shop_scraper.logging_setup import RedactingFilter
-from shop_scraper.netguard import require_no_url_userinfo
+from shop_scraper.netguard import require_allowed_host, require_no_url_userinfo
 
 _TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9:_\-.~]{1,256}\Z")
 _RETRY_AFTER_HEADER_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{1,6}\Z")
@@ -59,6 +60,13 @@ def _validate_base_url(base_url: str) -> str:
     return base_url.rstrip("/")
 
 
+def _require_allowed_chat_host(base_url: str, allowed_hosts: Iterable[str]) -> None:
+    try:
+        require_allowed_host(base_url, [str(host) for host in allowed_hosts])
+    except ValueError:
+        raise ValueError("chat host is not allowed") from None
+
+
 def _parse_retry_after(response: httpx.Response) -> int | None:
     try:
         body = response.json()
@@ -96,7 +104,10 @@ def _parse_ok_response(response: httpx.Response) -> SendResult:
 
 
 class ChatClient:
-    """Sends plain-text messages to a Telegram-style ``sendMessage`` endpoint."""
+    """Sends plain-text messages to a Telegram-style ``sendMessage`` endpoint.
+
+    ``allowed_hosts`` (normally ``Settings.allowed_chat_hosts``) is enforced at construction.
+    """
 
     __slots__ = ("_base_url", "_chat_id", "_http", "_timeout", "_token")
 
@@ -107,6 +118,8 @@ class ChatClient:
         token: str | SecretStr,
         chat_id: str | int,
         timeout: float,
+        *,
+        allowed_hosts: Iterable[str],
     ) -> None:
         raw_token = token.get_secret_value() if isinstance(token, SecretStr) else token
         if not isinstance(raw_token, str) or not _TOKEN_RE.fullmatch(raw_token):
@@ -115,6 +128,8 @@ class ChatClient:
             raise ValueError("timeout must be a positive finite number of seconds")
         self._http = http
         self._base_url = _validate_base_url(base_url)
+        # Checked before any request can be made: a disallowed host never sees the token.
+        _require_allowed_chat_host(self._base_url, allowed_hosts)
         self._token = SecretStr(raw_token)
         self._chat_id = chat_id
         self._timeout = httpx.Timeout(float(timeout))

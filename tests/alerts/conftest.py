@@ -15,6 +15,7 @@ from shop_scraper.config import Settings
 CHAT_TOKEN = "424242:synthetic-chat-token-marker-ZQX"
 CHAT_BASE_URL = "http://127.0.0.1:8612"
 CHAT_ID = "-1001234"
+ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 
 
 def make_alert_settings(tmp_path: Path, **overrides: object) -> Settings:
