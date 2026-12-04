@@ -1,0 +1,54 @@
+<section id="alerts-region" class="panel">
+  <div class="panel-head">
+    <h1>Alerts</h1>
+  </div>
+  <form class="filters" method="get" action="/alerts">
+    <label>Status
+      <select name="status">
+        <option value="">Any</option>
+        {% for opt in status_options %}
+        <option value="{{ opt }}"{% if opt == selected_status %} selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Per page
+      <input name="per_page" value="{{ per_page }}" inputmode="numeric" maxlength="3">
+    </label>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+  <div id="alerts-list">
+    {% if alerts %}
+    <table>
+      <thead>
+        <tr>
+          <th>Status</th>
+          <th>Attempts</th>
+          <th>Product</th>
+          <th>Kind</th>
+          <th>Day</th>
+          <th>Last error</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for alert in alerts %}
+        <tr>
+          <td>{{ alert.status }}</td>
+          <td>{{ alert.attempts }}</td>
+          <td><a href="/products/{{ alert.product_id }}">{{ alert.title }}</a></td>
+          <td>{{ alert.kind }}</td>
+          <td>{{ alert.obs_day }}</td>
+          <td>{{ alert.last_error }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No alerts yet.</p>
+    {% endif %}
+    <nav class="pager" aria-label="Pagination">
+      {% if has_prev %}<a href="{{ prev_href }}">Previous</a>{% endif %}
+      <span class="pager-status">Page {{ page }} of {{ pages }}</span>
+      {% if has_next %}<a href="{{ next_href }}">Next</a>{% endif %}
+    </nav>
+  </div>
+</section>

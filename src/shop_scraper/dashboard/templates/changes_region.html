@@ -1,0 +1,70 @@
+<section id="changes-region" class="panel">
+  <div class="panel-head">
+    <h1>Changes</h1>
+  </div>
+  <form class="filters" method="get" action="/changes">
+    <label>Kind
+      <select name="kind">
+        <option value="">Any</option>
+        {% for opt in kind_options %}
+        <option value="{{ opt }}"{% if opt == selected_kind %} selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Product
+      <input name="product_id" value="{{ product_id }}" maxlength="64">
+    </label>
+    <label>From
+      <input name="from" value="{{ from_day }}" maxlength="10">
+    </label>
+    <label>To
+      <input name="to" value="{{ to_day }}" maxlength="10">
+    </label>
+    <label>Query
+      <input name="q" value="{{ q }}" maxlength="100">
+    </label>
+    <label>Per page
+      <input name="per_page" value="{{ per_page }}" inputmode="numeric" maxlength="3">
+    </label>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+  <div id="changes-list">
+    {% if changes %}
+    <table>
+      <thead>
+        <tr>
+          <th>Day</th>
+          <th>Product</th>
+          <th>Title</th>
+          <th>Kind</th>
+          <th>Old price</th>
+          <th>New price</th>
+          <th>Change</th>
+          <th>Stock</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for change in changes %}
+        <tr>
+          <td>{{ change.obs_day }}</td>
+          <td><a href="/products/{{ change.product_id }}">{{ change.product_id }}</a></td>
+          <td>{{ change.title }}</td>
+          <td>{{ change.kind }}</td>
+          <td>{{ change.old_price }}</td>
+          <td>{{ change.new_price }}</td>
+          <td>{{ change.pct_change }}</td>
+          <td>{{ change.old_stock }} {{ change.new_stock }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No changes yet.</p>
+    {% endif %}
+    <nav class="pager" aria-label="Pagination">
+      {% if has_prev %}<a href="{{ prev_href }}">Previous</a>{% endif %}
+      <span class="pager-status">Page {{ page }} of {{ pages }}</span>
+      {% if has_next %}<a href="{{ next_href }}">Next</a>{% endif %}
+    </nav>
+  </div>
+</section>

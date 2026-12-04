@@ -19,7 +19,7 @@ from shop_scraper.dashboard.present import (
 )
 from shop_scraper.dashboard.sanitize import sanitize_text, sanitize_url
 from shop_scraper.dashboard.sparkline import sparkline_points
-from shop_scraper.db.models import Change, Observation, Product, Reject, Run
+from shop_scraper.db.models import Alert, Change, Observation, Product, Reject, Run
 
 SPARKLINE_WIDTH = 120
 SPARKLINE_HEIGHT = 32
@@ -105,6 +105,19 @@ class ProductDetail:
     history: list[HistoryRow]
 
 
+@dataclass(frozen=True, slots=True)
+class AlertRow:
+    id: int
+    status: str
+    attempts: int
+    last_error: str
+    product_id: str
+    title: str
+    kind: str
+    obs_day: str
+    change_id: int
+
+
 def list_runs(
     session: Session,
     parsed: ParsedQuery,
@@ -151,22 +164,7 @@ def get_run_detail(
             )
             for item in rejects
         ],
-        changes=[
-            ChangeRow(
-                id=change.id,
-                run_id=change.run_id,
-                product_id=change.product_id,
-                title=sanitize_text(title, extra_secrets),
-                obs_day=format_day(change.obs_day),
-                kind=change.kind,
-                old_price=format_minor(change.old_price_minor),
-                new_price=format_minor(change.new_price_minor),
-                pct_change=format_bp(change.pct_change_bp),
-                old_stock=change.old_stock or "",
-                new_stock=change.new_stock or "",
-            )
-            for change, title in change_rows
-        ],
+        changes=[_change_row(change, title, extra_secrets) for change, title in change_rows],
     )
 
 
@@ -225,6 +223,74 @@ def get_product_detail(
     )
 
 
+def list_changes(
+    session: Session,
+    parsed: ParsedQuery,
+    extra_secrets: tuple[str, ...],
+) -> tuple[list[ChangeRow], int]:
+    filters = _change_filters(parsed)
+    joined = select(Change, Product.title).join(Product, Product.product_id == Change.product_id)
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Change)
+            .join(Product, Product.product_id == Change.product_id)
+            .where(*filters)
+        )
+        or 0
+    )
+    rows = session.execute(
+        joined.where(*filters)
+        .order_by(Change.obs_day.desc(), Change.id.desc())
+        .offset((parsed.page - 1) * parsed.per_page)
+        .limit(parsed.per_page)
+    ).all()
+    return [_change_row(change, title, extra_secrets) for change, title in rows], total
+
+
+def list_alerts(
+    session: Session,
+    parsed: ParsedQuery,
+    extra_secrets: tuple[str, ...],
+) -> tuple[list[AlertRow], int]:
+    filters: list[ColumnElement[bool]] = []
+    if parsed.status:
+        filters.append(Alert.status == parsed.status)
+    total = int(
+        session.scalar(
+            select(func.count())
+            .select_from(Alert)
+            .join(Change, Change.id == Alert.change_id)
+            .where(*filters)
+        )
+        or 0
+    )
+    rows = session.execute(
+        select(Alert, Change, Product.title)
+        .join(Change, Change.id == Alert.change_id)
+        .join(Product, Product.product_id == Change.product_id)
+        .where(*filters)
+        .order_by(Alert.id.desc())
+        .offset((parsed.page - 1) * parsed.per_page)
+        .limit(parsed.per_page)
+    ).all()
+    rendered = [
+        AlertRow(
+            id=alert.id,
+            status=alert.status,
+            attempts=alert.attempts,
+            last_error=sanitize_text(alert.last_error, extra_secrets),
+            product_id=change.product_id,
+            title=sanitize_text(title, extra_secrets),
+            kind=change.kind,
+            obs_day=format_day(change.obs_day),
+            change_id=change.id,
+        )
+        for alert, change, title in rows
+    ]
+    return rendered, total
+
+
 def page_count(total: int, per_page: int) -> int:
     if per_page <= 0:
         return 1
@@ -251,6 +317,38 @@ def run_row(run: Run, extra_secrets: tuple[str, ...]) -> RunRow:
         error_message=sanitize_text(run.error_message, extra_secrets),
         target_url=sanitize_url(run.target_url, extra_secrets),
     )
+
+
+def _change_row(change: Change, title: str | None, extra_secrets: tuple[str, ...]) -> ChangeRow:
+    return ChangeRow(
+        id=change.id,
+        run_id=change.run_id,
+        product_id=change.product_id,
+        title=sanitize_text(title, extra_secrets),
+        obs_day=format_day(change.obs_day),
+        kind=change.kind,
+        old_price=format_minor(change.old_price_minor),
+        new_price=format_minor(change.new_price_minor),
+        pct_change=format_bp(change.pct_change_bp),
+        old_stock=change.old_stock or "",
+        new_stock=change.new_stock or "",
+    )
+
+
+def _change_filters(parsed: ParsedQuery) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = []
+    if parsed.kind:
+        filters.append(Change.kind == parsed.kind)
+    if parsed.product_id:
+        filters.append(Change.product_id == parsed.product_id)
+    if parsed.from_day is not None:
+        filters.append(Change.obs_day >= parsed.from_day)
+    if parsed.to_day is not None:
+        filters.append(Change.obs_day <= parsed.to_day)
+    if parsed.q:
+        pattern = f"%{escape_like(parsed.q)}%"
+        filters.append(Product.title.ilike(pattern, escape="\\"))
+    return filters
 
 
 def _product_filters(parsed: ParsedQuery) -> list[ColumnElement[bool]]:
