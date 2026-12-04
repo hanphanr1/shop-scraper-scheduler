@@ -73,6 +73,26 @@ def test_compose_services_images_and_loopback_ports() -> None:
             assert match.group(1) == match.group(2), f"{name} must publish <p>:<p>: {port_str!r}"
         assert expected_ports[name] in [str(p) for p in ports]
 
+    app_image_services = ("demo-shop", "mock-chat", "app")
+    for name in app_image_services:
+        assert services[name].get("image") == "shop-scraper-scheduler:0.1.0"
+
+    build_services = [name for name, svc in services.items() if "build" in svc]
+    assert len(build_services) == 1, (
+        f"Exactly one service should declare build:, got {build_services!r}"
+    )
+    builder_service = build_services[0]
+    assert builder_service in app_image_services
+
+    for name in app_image_services:
+        if name == builder_service:
+            continue
+        deps = services[name].get("depends_on", {})
+        dep_names = set(deps.keys()) if isinstance(deps, dict) else set(deps)
+        assert builder_service in dep_names, (
+            f"{name} reuses {builder_service}'s built image and must depend on {builder_service}"
+        )
+
 
 def test_compose_hardening_healthchecks_depends_on_and_volumes() -> None:
     data = _load_compose()

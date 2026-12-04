@@ -56,15 +56,15 @@ services:
 
   mock-chat:
     image: shop-scraper-scheduler:0.1.0
-    build:
-      context: .
-      dockerfile: Dockerfile
     command: ["shop-scraper", "chat"]
     init: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    depends_on:
+      demo-shop:
+        condition: service_started
     environment:
       SCRAPER_ALLOW_CONTAINER_BIND: "1"
       SCRAPER_CHAT_HOST: "0.0.0.0"
@@ -87,9 +87,6 @@ services:
 
   app:
     image: shop-scraper-scheduler:0.1.0
-    build:
-      context: .
-      dockerfile: Dockerfile
     command: ["shop-scraper", "serve"]
     init: true
     shm_size: "256mb"
