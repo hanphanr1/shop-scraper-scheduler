@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1 \
     UV_PYTHON_PREFERENCE=system \
+    UV_PYTHON_DOWNLOADS=never \
     SCRAPER_ALLOW_CONTAINER_BIND=1 \
     PATH="/app/.venv/bin:${PATH}"
 
@@ -19,7 +20,7 @@ RUN uv sync --frozen --no-dev --extra postgres --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev --extra postgres \
     && mkdir -p /app/data /app/exports \
-    && chown -R pwuser:pwuser /app
+    && chown pwuser:pwuser /app/data /app/exports
 
 USER pwuser
 

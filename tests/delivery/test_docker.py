@@ -119,6 +119,42 @@ def test_dockerfile_does_not_copy_env_or_secrets() -> None:
     assert ":latest" not in text.lower()
 
 
+def test_dockerfile_limits_runtime_ownership_and_disables_python_downloads() -> None:
+    assert DOCKERFILE.is_file(), "Dockerfile is missing"
+    instructions = _logical_instructions(DOCKERFILE)
+
+    env_text = "\n".join(arg for keyword, arg in instructions if keyword == "ENV")
+    assert re.search(r"\bUV_PYTHON_DOWNLOADS\s*=\s*never\b", env_text), (
+        "Dockerfile must set UV_PYTHON_DOWNLOADS=never so uv uses the image system Python"
+    )
+
+    copy_args = [arg for keyword, arg in instructions if keyword == "COPY"]
+    for arg in copy_args:
+        assert "--chown=" not in arg.lower(), (
+            f"Installed code should stay root-owned, not chowned in COPY: {arg!r}"
+        )
+
+    run_args = [arg for keyword, arg in instructions if keyword == "RUN"]
+    chown_segments: list[str] = []
+    for arg in run_args:
+        for segment in re.split(r"&&|;|\n", arg):
+            stripped = segment.strip()
+            if re.search(r"\bchown\b", stripped):
+                chown_segments.append(stripped)
+
+    assert chown_segments, "Dockerfile must chown writable runtime directories to pwuser"
+    for segment in chown_segments:
+        tokens = segment.split()
+        chown_idx = tokens.index("chown")
+        positional = [t for t in tokens[chown_idx + 1 :] if not t.startswith("-")]
+        assert len(positional) >= 2, f"Unexpected chown invocation: {segment!r}"
+        owner, paths = positional[0], positional[1:]
+        assert owner == "pwuser:pwuser", f"Expected pwuser:pwuser ownership, got {owner!r}"
+        assert set(paths) == {"/app/data", "/app/exports"}, (
+            f"Dockerfile must chown only /app/data and /app/exports, got {paths!r} in {segment!r}"
+        )
+
+
 def test_dockerignore_excludes_local_state_secrets_and_dev_artifacts() -> None:
     assert DOCKERIGNORE.is_file(), ".dockerignore is missing"
     entries = {
