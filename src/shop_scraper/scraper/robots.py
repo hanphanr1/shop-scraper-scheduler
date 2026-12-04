@@ -12,7 +12,7 @@ import httpx
 
 from shop_scraper.scraper._url import origin_base_url, validate_http_url
 
-_MAX_ROBOTS_CHARS: Final[int] = 512_000
+_MAX_ROBOTS_BYTES: Final[int] = 512_000
 _MAX_CRAWL_DELAY_SECONDS: Final[int] = 3600
 _ASCII_CRAWL_DELAY_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{1,4}\Z")
 _ASCII_REQUEST_RATE_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9]{1,6}/[0-9]{1,6}\Z")
@@ -25,6 +25,20 @@ class RobotsDecision:
     allowed: bool
     crawl_delay: float | None
     reason: str
+
+
+def _read_bounded_body(response: httpx.Response, limit: int) -> bytes | None:
+    """Stream the response body, returning None when it exceeds limit bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _parse_crawl_delay(raw: object) -> float | None:
@@ -157,6 +171,8 @@ class RobotsGate:
     Conservative policy:
     - 404 -> allowed (no robots.txt).
     - Network error, timeout, redirect, or non-200/404 status -> disallowed (robots_unavailable).
+    - Body larger than 512000 bytes -> disallowed (robots_unavailable). The body is
+      streamed with that byte cap and is not parsed when the cap is exceeded.
     - Disallow match -> disallowed (robots_disallowed).
     - Unsupported or oversized Crawl-delay (> 3600 s or non-integer) for the matching
       user-agent group -> disallowed (robots_disallowed) rather than ignoring the directive.
@@ -182,12 +198,35 @@ class RobotsGate:
         robots_url = f"{origin_base_url(url)}/robots.txt"
 
         try:
-            response = self._client.get(
+            with self._client.stream(
+                "GET",
                 robots_url,
                 headers={"User-Agent": self._user_agent},
                 timeout=self._timeout,
                 follow_redirects=False,
-            )
+            ) as response:
+                if response.status_code == 404:
+                    return RobotsDecision(
+                        allowed=True,
+                        crawl_delay=None,
+                        reason="allowed_no_robots",
+                    )
+
+                if response.status_code != 200:
+                    return RobotsDecision(
+                        allowed=False,
+                        crawl_delay=None,
+                        reason="robots_unavailable",
+                    )
+
+                raw_body = _read_bounded_body(response, _MAX_ROBOTS_BYTES)
+                if raw_body is None:
+                    return RobotsDecision(
+                        allowed=False,
+                        crawl_delay=None,
+                        reason="robots_unavailable",
+                    )
+                body = raw_body.decode("utf-8", errors="replace")
         except httpx.InvalidURL:
             raise ValueError("invalid URL") from None
         except httpx.HTTPError:
@@ -197,21 +236,6 @@ class RobotsGate:
                 reason="robots_unavailable",
             )
 
-        if response.status_code == 404:
-            return RobotsDecision(
-                allowed=True,
-                crawl_delay=None,
-                reason="allowed_no_robots",
-            )
-
-        if response.status_code != 200:
-            return RobotsDecision(
-                allowed=False,
-                crawl_delay=None,
-                reason="robots_unavailable",
-            )
-
-        body = response.text[:_MAX_ROBOTS_CHARS]
         sanitized_lines, unsupported_crawl_delay = _preprocess_robots_lines(
             body.splitlines(),
             self._user_agent,

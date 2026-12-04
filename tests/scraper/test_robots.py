@@ -153,6 +153,39 @@ def test_robots_gate_oversized_request_rate_next_to_disallow_does_not_raise() ->
     assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_disallowed")
 
 
+def test_robots_gate_oversized_body_is_unavailable() -> None:
+    prefix = b"User-agent: *\nAllow: /\n"
+    body = prefix + (b"x" * (512_000 - len(prefix) + 1)) + b"\nDisallow: /\n"
+    assert len(body) > 512_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(200, content=body)
+
+    with _client_with_handler(handler) as client:
+        gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        decision = gate.check(TARGET_URL)
+
+    assert decision == RobotsDecision(allowed=False, crawl_delay=None, reason="robots_unavailable")
+
+
+def test_robots_gate_body_at_byte_cap_is_parsed() -> None:
+    prefix = "User-agent: *\nAllow: /\nCrawl-delay: 2\n"
+    filler = "#" + ("x" * (512_000 - len(prefix.encode()) - 1))
+    body = prefix + filler
+    assert len(body.encode()) == 512_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        _ = request
+        return httpx.Response(200, content=body.encode())
+
+    with _client_with_handler(handler) as client:
+        gate = RobotsGate(client, USER_AGENT, timeout=5.0)
+        decision = gate.check(TARGET_URL)
+
+    assert decision == RobotsDecision(allowed=True, crawl_delay=2.0, reason="allowed")
+
+
 def test_robots_gate_ignores_oversized_crawl_delay_for_other_user_agent() -> None:
     huge = "9" * 5000
     body = (
