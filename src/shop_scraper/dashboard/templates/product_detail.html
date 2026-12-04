@@ -1,5 +1,36 @@
 {% extends "base.html" %}
-{% block title %}Product{% endblock %}
+{% block title %}{{ detail.product.title }}{% endblock %}
 {% block content %}
-  <h1>Product</h1>
+  <div class="panel-head">
+    <h1>{{ detail.product.title }}</h1>
+  </div>
+  <p class="meta">{{ detail.product.product_id }} · {{ detail.product.brand }}</p>
+  <p class="meta">{{ detail.product.price }} {{ detail.product.currency }} · {{ detail.product.stock }}</p>
+  <p class="meta"><a href="{{ detail.product.url }}">{{ detail.product.url }}</a></p>
+  <svg class="sparkline" viewBox="0 0 120 32" width="120" height="32" role="img" aria-label="Price history">
+    {% if detail.product.sparkline %}
+    <polyline fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="{{ detail.product.sparkline }}" />
+    {% endif %}
+  </svg>
+  <h2>Price history</h2>
+  {% if detail.history %}
+  <table>
+    <thead>
+      <tr><th>Day</th><th>Price</th><th>Currency</th><th>Stock</th><th>Run</th></tr>
+    </thead>
+    <tbody>
+      {% for row in detail.history %}
+      <tr>
+        <td>{{ row.obs_day }}</td>
+        <td>{{ row.price }}</td>
+        <td>{{ row.currency }}</td>
+        <td>{{ row.stock }}</td>
+        <td><a href="/runs/{{ row.run_id }}">{{ row.run_id }}</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No price history.</p>
+  {% endif %}
 {% endblock %}

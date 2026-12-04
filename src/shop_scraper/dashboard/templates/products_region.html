@@ -1,0 +1,67 @@
+<section id="products-region" class="panel">
+  <div class="panel-head">
+    <h1>Products</h1>
+  </div>
+  <form class="filters" method="get" action="/products">
+    <label>Query
+      <input name="q" value="{{ q }}" maxlength="100">
+    </label>
+    <label>Active
+      <select name="active">
+        <option value="">Any</option>
+        {% for opt in active_options %}
+        <option value="{{ opt }}"{% if opt == selected_active %} selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Per page
+      <input name="per_page" value="{{ per_page }}" inputmode="numeric" maxlength="3">
+    </label>
+    <button type="submit" class="btn">Filter</button>
+  </form>
+  <div id="products-list">
+    {% if products %}
+    <table>
+      <thead>
+        <tr>
+          <th>Product</th>
+          <th>Title</th>
+          <th>Brand</th>
+          <th>Price</th>
+          <th>Stock</th>
+          <th>Active</th>
+          <th>Last seen</th>
+          <th>History</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for product in products %}
+        <tr>
+          <td><a href="/products/{{ product.product_id }}">{{ product.product_id }}</a></td>
+          <td>{{ product.title }}</td>
+          <td>{{ product.brand }}</td>
+          <td>{{ product.price }} {{ product.currency }}</td>
+          <td>{{ product.stock }}</td>
+          <td>{{ product.active_label }}</td>
+          <td>{{ product.last_seen_day }}</td>
+          <td>
+            <svg class="sparkline" viewBox="0 0 120 32" width="120" height="32" role="img" aria-label="Price history">
+              {% if product.sparkline %}
+              <polyline fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="{{ product.sparkline }}" />
+              {% endif %}
+            </svg>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No products yet.</p>
+    {% endif %}
+    <nav class="pager" aria-label="Pagination">
+      {% if has_prev %}<a href="{{ prev_href }}">Previous</a>{% endif %}
+      <span class="pager-status">Page {{ page }} of {{ pages }}</span>
+      {% if has_next %}<a href="{{ next_href }}">Next</a>{% endif %}
+    </nav>
+  </div>
+</section>

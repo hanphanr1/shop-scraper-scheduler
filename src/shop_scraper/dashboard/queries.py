@@ -18,7 +18,11 @@ from shop_scraper.dashboard.present import (
     status_label,
 )
 from shop_scraper.dashboard.sanitize import sanitize_text, sanitize_url
-from shop_scraper.db.models import Change, Product, Reject, Run
+from shop_scraper.dashboard.sparkline import sparkline_points
+from shop_scraper.db.models import Change, Observation, Product, Reject, Run
+
+SPARKLINE_WIDTH = 120
+SPARKLINE_HEIGHT = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +74,35 @@ class RunDetail:
     run: RunRow
     rejects: list[RejectRow]
     changes: list[ChangeRow]
+
+
+@dataclass(frozen=True, slots=True)
+class ProductRow:
+    product_id: str
+    title: str
+    brand: str
+    price: str
+    currency: str
+    stock: str
+    active_label: str
+    url: str
+    sparkline: str
+    last_seen_day: str
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryRow:
+    obs_day: str
+    price: str
+    currency: str
+    stock: str
+    run_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProductDetail:
+    product: ProductRow
+    history: list[HistoryRow]
 
 
 def list_runs(
@@ -137,6 +170,61 @@ def get_run_detail(
     )
 
 
+def list_products(
+    session: Session,
+    parsed: ParsedQuery,
+    extra_secrets: tuple[str, ...],
+) -> tuple[list[ProductRow], int]:
+    filters = _product_filters(parsed)
+    total = int(session.scalar(select(func.count()).select_from(Product).where(*filters)) or 0)
+    stmt = (
+        select(Product)
+        .where(*filters)
+        .order_by(Product.product_id.asc())
+        .offset((parsed.page - 1) * parsed.per_page)
+        .limit(parsed.per_page)
+    )
+    products = list(session.scalars(stmt))
+    prices = _prices_by_product(session, [item.product_id for item in products])
+    rows = [_product_row(item, prices.get(item.product_id, []), extra_secrets) for item in products]
+    return rows, total
+
+
+def get_product_detail(
+    session: Session,
+    product_id: str,
+    extra_secrets: tuple[str, ...],
+) -> ProductDetail | None:
+    product = session.get(Product, product_id)
+    if product is None:
+        return None
+    observations = list(
+        session.scalars(
+            select(Observation)
+            .where(Observation.product_id == product_id)
+            .order_by(Observation.obs_day.asc(), Observation.id.asc())
+        )
+    )
+    history = [
+        HistoryRow(
+            obs_day=format_day(item.obs_day),
+            price=format_minor(item.price_minor),
+            currency=item.currency,
+            stock=item.stock,
+            run_id=item.run_id,
+        )
+        for item in reversed(observations)
+    ]
+    return ProductDetail(
+        product=_product_row(
+            product,
+            [item.price_minor for item in observations],
+            extra_secrets,
+        ),
+        history=history,
+    )
+
+
 def page_count(total: int, per_page: int) -> int:
     if per_page <= 0:
         return 1
@@ -162,6 +250,56 @@ def run_row(run: Run, extra_secrets: tuple[str, ...]) -> RunRow:
         error_code=sanitize_text(run.error_code, extra_secrets),
         error_message=sanitize_text(run.error_message, extra_secrets),
         target_url=sanitize_url(run.target_url, extra_secrets),
+    )
+
+
+def _product_filters(parsed: ParsedQuery) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = []
+    if parsed.active == "true":
+        filters.append(Product.active.is_(True))
+    elif parsed.active == "false":
+        filters.append(Product.active.is_(False))
+    if parsed.q:
+        pattern = f"%{escape_like(parsed.q)}%"
+        filters.append(
+            or_(
+                Product.title.ilike(pattern, escape="\\"),
+                Product.brand.ilike(pattern, escape="\\"),
+            )
+        )
+    return filters
+
+
+def _prices_by_product(session: Session, product_ids: list[str]) -> dict[str, list[int]]:
+    grouped: dict[str, list[int]] = {product_id: [] for product_id in product_ids}
+    if not product_ids:
+        return grouped
+    rows = session.execute(
+        select(Observation.product_id, Observation.price_minor)
+        .where(Observation.product_id.in_(product_ids))
+        .order_by(Observation.product_id, Observation.obs_day, Observation.id)
+    )
+    for product_id, price_minor in rows:
+        grouped.setdefault(str(product_id), []).append(int(price_minor))
+    return grouped
+
+
+def _product_row(
+    product: Product,
+    prices: list[int],
+    extra_secrets: tuple[str, ...],
+) -> ProductRow:
+    return ProductRow(
+        product_id=product.product_id,
+        title=sanitize_text(product.title, extra_secrets),
+        brand=sanitize_text(product.brand, extra_secrets),
+        price=format_minor(product.latest_price_minor),
+        currency=product.currency,
+        stock=product.latest_stock,
+        active_label="Yes" if product.active else "No",
+        url=sanitize_url(product.url, extra_secrets),
+        sparkline=sparkline_points(prices, SPARKLINE_WIDTH, SPARKLINE_HEIGHT),
+        last_seen_day=format_day(product.last_seen_day),
     )
 
 
