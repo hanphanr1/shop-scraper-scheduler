@@ -100,8 +100,8 @@ uv run shop-scraper run-once --with-demo-shop
 # Run the bundled demo shop (http://127.0.0.1:8611)
 uv run shop-scraper shop
 
-# Run the mock chat server (http://127.0.0.1:8612)
-uv run shop-scraper chat
+# Run the mock chat server (http://127.0.0.1:8612) — requires a bot token
+SCRAPER_CHAT_BOT_TOKEN=local-demo-token-change-me uv run shop-scraper chat
 
 # Run the interval scheduler + run-history dashboard (http://127.0.0.1:8610)
 uv run shop-scraper serve --interval-seconds 120
@@ -112,6 +112,8 @@ uv run shop-scraper export
 uv run shop-scraper alerts dispatch
 uv run shop-scraper alerts requeue-dead
 ```
+
+> **Note for local alerts:** Any separately launched scraper or alert dispatcher (`run-once`, `serve`, or `alerts dispatch`) must use the **same** `SCRAPER_CHAT_BOT_TOKEN` value as the mock chat server, together with `SCRAPER_CHAT_BASE_URL=http://127.0.0.1:8612` and a synthetic `SCRAPER_CHAT_ID` (for example `local-demo-chat`).
 
 ### 4. Run with Docker Compose (PostgreSQL + dashboard + demo shop + mock chat)
 
@@ -285,16 +287,16 @@ uv run shop-scraper serve --interval-seconds 120
 
 | Exit code | Meaning |
 |---|---|
-| `0` | `success` — complete scrape with zero rejects |
-| `1` | `failed` — no valid records stored (e.g. robots disallow or persistent fetch failure) |
+| `0` | `success` — complete scrape with zero rejects and successful export |
+| `1` | `failed` — scrape produced no valid records (e.g. robots disallow or persistent fetch failure), **or** CSV export failed (`error_code=export_failed`) after ingest committed, **or** an unexpected database/finalisation error occurred after ingest committed (`error_code=unexpected_error`; committed observations, changes, and queued alerts remain in the DB) |
 | `2` | Usage or configuration error (e.g. disallowed target host) |
 | `3` | Run lock busy — another run is already active |
-| `4` | `partial` — valid records stored, but pass was incomplete or contained rejects |
+| `4` | `partial` — valid records stored, but pass was incomplete or contained rejects (and export succeeded) |
 
-Example crontab entry (runs every 30 minutes):
+Example crontab entry (runs every 30 minutes; creates `logs/` on first run):
 
 ```cron
-*/30 * * * * cd /opt/shop-scraper-scheduler && uv run shop-scraper run-once >> logs/cron.log 2>&1
+*/30 * * * * cd /opt/shop-scraper-scheduler && mkdir -p logs && uv run shop-scraper run-once >> logs/cron.log 2>&1
 ```
 
 ### 3. Scheduled CI workflow
@@ -329,7 +331,7 @@ Alerts are disabled by default and activate only when `SCRAPER_CHAT_BASE_URL`, `
   `Price drop: Trailhead Merino Beanie (Northwind Gear) 19.99 -> 16.99 EUR (-15.0%) http://127.0.0.1:8611/product/P0001`
 - **Retries & dead letters:** `dispatch_due` sends due alerts sequentially with `SCRAPER_ALERT_TIMEOUT_SECONDS`. Timeouts, connection errors, HTTP 5xx, and HTTP 429 (honouring `retry_after` up to 60 s) reschedule with full-jitter exponential backoff up to `SCRAPER_ALERT_MAX_ATTEMPTS`, then transition to `dead`. Permanent 4xx responses (`400`/`401`/`403`/`404`) or `ok:false` transition to `dead` immediately.
 - **CLI recovery:** Run `uv run shop-scraper alerts dispatch` to flush pending alerts outside a scrape run, or `uv run shop-scraper alerts requeue-dead` to reset `dead` alerts back to `pending` with zero attempts.
-- **Local testing sink:** Start the bundled mock chat API with `uv run shop-scraper chat` (`POST /bot{token}/sendMessage`, `GET /bot{token}/getMe`, `GET /bot{token}/messages`, `GET /healthz`).
+- **Local testing sink:** Start the bundled mock chat API with `SCRAPER_CHAT_BOT_TOKEN=local-demo-token-change-me uv run shop-scraper chat` (`POST /bot{token}/sendMessage`, `GET /bot{token}/getMe`, `GET /bot{token}/messages`, `GET /healthz`), passing the same token to the scraper/dispatcher.
 
 ---
 
@@ -352,6 +354,7 @@ Alerts are disabled by default and activate only when `SCRAPER_CHAT_BASE_URL`, `
 
 - **Bundled demo shop & DOM contract:** Built and documented for the bundled demo shop. Scraping another site requires explicit operator opt-in in `SCRAPER_ALLOWED_TARGET_HOSTS`, permission from the site owner, and alignment with the target's DOM structure.
 - **Single-target, single-writer design:** One target per database, one active run at a time (enforced by the run lock), and one browser page at a time.
+- **Post-ingest failures and exit code `1`:** Ingest, change detection, and alert enqueueing commit in one database transaction before CSV export, alert dispatch, and final run-row update. Consequently, a CSV export failure (`error_code=export_failed`) exits `1` even though the scraped rows remain committed (and the run row retains its `success`/`partial` status), and a database error during finalisation can mark the run `failed` (`error_code=unexpected_error`) while committed observations, changes, and queued alerts remain in the database. Before re-running after exit `1`, inspect the run detail and logs to fix the root cause (e.g. export directory permissions, foreign CSV header, disk space, or database error); then run `uv run shop-scraper export` / `uv run shop-scraper alerts dispatch` or safely re-run `uv run shop-scraper run-once` (re-running is idempotent via `UNIQUE(product_id, obs_day)`, `UNIQUE(product_id, obs_day, kind)`, `UNIQUE(change_id)`, and append-only CSV ID deduplication).
 - **Database reset with existing append-only CSVs:** `observations.csv` and `changes.csv` are append-only and skip database rows whose `observation_id` or `change_id` already appear in the CSV file. If you reset or recreate the database while leaving old CSV files in `SCRAPER_EXPORT_DIR`, new rows that reuse those integer IDs will be skipped silently. **Clear or move the export folder whenever you reset the database.**
 - **At-least-once alert delivery on the wire:** The database enforces at most one alert row per change (`UNIQUE(change_id)`), but a crash between a successful HTTP delivery to the chat API and the subsequent database commit can resend one message on the next dispatch pass.
 - **Mock chat API scope:** `mock_chat` implements only the Telegram-style endpoints exercised by this pipeline (`sendMessage`, `getMe`, `messages`, `healthz`).
