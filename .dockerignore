@@ -1,0 +1,47 @@
+# Version control and local environments
+.git/
+.gitignore
+.venv/
+venv/
+.env
+.env.*
+secrets/
+
+# Local runtime state and outputs
+data/
+exports/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+*.log
+
+# Python and tooling caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Tests, CI, docs, and container files
+tests/
+docs/
+scripts/
+.github/
+*.md
+!README.md
+Dockerfile
+docker-compose.yml
+Makefile
+
+# Editors and OS files
+.idea/
+.vscode/
+.DS_Store
+node_modules/
