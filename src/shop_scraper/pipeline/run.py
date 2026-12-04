@@ -438,15 +438,22 @@ def run_once(deps: PipelineDeps, trigger: RunTrigger) -> RunSummary:
         return _run_once_locked(deps, trigger)
 
 
-def make_run_trigger(
-    deps: PipelineDeps,
-    *,
-    on_complete: Callable[[RunSummary], None] | None = None,
-) -> Callable[[], TriggerOutcome]:
-    """Return a dashboard trigger callback that runs in a background thread under the lock."""
+class RunTriggerHandle:
+    """Callable dashboard run trigger that tracks its active background thread."""
 
-    def _trigger() -> TriggerOutcome:
-        lock = RunLock(deps.settings.data_dir / "run.lock")
+    def __init__(
+        self,
+        deps: PipelineDeps,
+        *,
+        on_complete: Callable[[RunSummary], None] | None = None,
+    ) -> None:
+        self._deps = deps
+        self._on_complete = on_complete
+        self._guard = threading.Lock()
+        self._active_thread: threading.Thread | None = None
+
+    def __call__(self) -> TriggerOutcome:
+        lock = RunLock(self._deps.settings.data_dir / "run.lock")
         try:
             lock.acquire()
         except RunLockBusy:
@@ -455,20 +462,42 @@ def make_run_trigger(
         def _worker() -> None:
             summary: RunSummary | None = None
             try:
-                summary = _run_once_locked(deps, RunTrigger.DASHBOARD)
+                summary = _run_once_locked(self._deps, RunTrigger.DASHBOARD)
             except Exception:
                 _LOGGER.exception("dashboard-triggered run failed unexpectedly")
             finally:
                 lock.release()
-            if summary is not None and on_complete is not None:
-                on_complete(summary)
+                with self._guard:
+                    if self._active_thread is threading.current_thread():
+                        self._active_thread = None
+            if summary is not None and self._on_complete is not None:
+                self._on_complete(summary)
 
         thread = threading.Thread(target=_worker, name="dashboard-run-once", daemon=True)
+        with self._guard:
+            self._active_thread = thread
         try:
             thread.start()
         except Exception:
+            with self._guard:
+                if self._active_thread is thread:
+                    self._active_thread = None
             lock.release()
             raise
         return TriggerOutcome.STARTED
 
-    return _trigger
+    def wait_idle(self, timeout: float = 5.0) -> None:
+        """Wait for any in-flight dashboard-triggered run thread to finish."""
+        with self._guard:
+            thread = self._active_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+
+def make_run_trigger(
+    deps: PipelineDeps,
+    *,
+    on_complete: Callable[[RunSummary], None] | None = None,
+) -> RunTriggerHandle:
+    """Return a dashboard trigger callback that runs in a background thread under the lock."""
+    return RunTriggerHandle(deps, on_complete=on_complete)
