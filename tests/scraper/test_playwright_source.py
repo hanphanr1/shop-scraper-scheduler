@@ -5,15 +5,19 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
+import httpx
 import pytest
 
 from shop_scraper.config import Settings
+from shop_scraper.scraper import playwright_source as pw_mod
 from shop_scraper.scraper._url import extract_origin
 from shop_scraper.scraper.playwright_source import (
     PlaywrightSource,
     drive_catalogue_pass,
     is_same_origin_request,
 )
+from shop_scraper.scraper.robots import RobotsGate
+from shop_scraper.scraper.scrape import scrape_catalogue
 from shop_scraper.scraper.source import PageFetchError
 
 TARGET_URL = "http://127.0.0.1:8611/"
@@ -342,3 +346,81 @@ def test_drive_pass_rejects_malformed_and_userinfo_url_before_goto() -> None:
             rng=random.Random(10),
         )
     assert marker not in str(cred_exc.value)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_code"),
+    [
+        ("disallow", "robots_disallowed"),
+        ("5xx", "robots_unavailable"),
+        ("timeout", "robots_unavailable"),
+    ],
+)
+def test_playwright_source_defers_launch_when_robots_denies(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    expected_code: str,
+) -> None:
+    launch_calls = 0
+
+    def spy_sync_playwright() -> object:
+        nonlocal launch_calls
+        launch_calls += 1
+        raise AssertionError("sync_playwright must not be started when robots denies")
+
+    monkeypatch.setattr(pw_mod, "sync_playwright", spy_sync_playwright)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode == "disallow":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /\n")
+        if mode == "5xx":
+            return httpx.Response(503, text="service unavailable")
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    settings = _settings()
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        PlaywrightSource(settings, sleep=lambda _s: None) as source,
+    ):
+        gate = RobotsGate(client, settings.user_agent, timeout=5.0)
+        result = scrape_catalogue(
+            source,
+            settings,
+            robots=gate,
+            sleep=lambda _s: None,
+            rng=random.Random(42),
+        )
+
+    assert launch_calls == 0
+    assert result.attempts == 0
+    assert result.error_code == expected_code
+
+
+@pytest.mark.parametrize(
+    "mismatched_url",
+    [
+        "http://127.0.0.1:9999/",
+        "https://127.0.0.1:8611/",
+        "http://localhost:8611/",
+    ],
+)
+def test_playwright_source_keeps_configured_origin_fixed_on_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+    mismatched_url: str,
+) -> None:
+    launch_calls = 0
+
+    def spy_sync_playwright() -> object:
+        nonlocal launch_calls
+        launch_calls += 1
+        raise AssertionError("browser must not launch for mismatched target origin")
+
+    monkeypatch.setattr(pw_mod, "sync_playwright", spy_sync_playwright)
+
+    settings = _settings(target_url="http://127.0.0.1:8611/")
+    with PlaywrightSource(settings, sleep=lambda _s: None) as source:
+        with pytest.raises(ValueError, match="origin"):
+            source.fetch(mismatched_url)
+        assert source._allowed_origin == ("http", "127.0.0.1", 8611)
+
+    assert launch_calls == 0

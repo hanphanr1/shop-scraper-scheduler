@@ -297,6 +297,7 @@ class PlaywrightSource:
         self._init_scripts = tuple(init_scripts)
 
         self._allowed_origin: Origin = extract_origin(settings.target_url)
+        self._entered: bool = False
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -307,13 +308,15 @@ class PlaywrightSource:
         self.blocked_request_origins: list[str] = []
 
     def __repr__(self) -> str:
-        return f"PlaywrightSource(opened={self._page is not None})"
+        return f"PlaywrightSource(entered={self._entered}, started={self._page is not None})"
 
     @property
     def page(self) -> Page:
-        """Expose the active Playwright page while the context manager is open."""
-        if self._page is None:
+        """Expose the active Playwright page after a permitted fetch has started Chromium."""
+        if not self._entered:
             raise RuntimeError("PlaywrightSource must be entered as a context manager")
+        if self._page is None:
+            raise RuntimeError("PlaywrightSource browser has not been started")
         return self._page
 
     def _handle_route(self, route: Route) -> None:
@@ -332,7 +335,10 @@ class PlaywrightSource:
         except PlaywrightError:
             return
 
-    def __enter__(self) -> PlaywrightSource:
+    def _ensure_browser(self) -> Page:
+        if self._page is not None:
+            return self._page
+
         playwright = sync_playwright().start()
         try:
             browser = playwright.chromium.launch(headless=True)
@@ -351,6 +357,10 @@ class PlaywrightSource:
         self._browser = browser
         self._context = context
         self._page = page
+        return page
+
+    def __enter__(self) -> PlaywrightSource:
+        self._entered = True
         return self
 
     def __exit__(
@@ -360,6 +370,7 @@ class PlaywrightSource:
         tb: TracebackType | None,
     ) -> None:
         _ = (exc_type, exc, tb)
+        self._entered = False
         page, context, browser, playwright = (
             self._page,
             self._context,
@@ -388,11 +399,14 @@ class PlaywrightSource:
 
     def fetch(self, url: str) -> RenderedPage:
         """Navigate to url within the managed browser page and return its rendered snapshot."""
-        if self._page is None:
+        if not self._entered:
             raise RuntimeError("PlaywrightSource must be entered as a context manager")
 
         require_allowed_host(url, self._settings.allowed_target_hosts)
-        self._allowed_origin = extract_origin(url)
+        if extract_origin(url) != self._allowed_origin:
+            raise ValueError("URL origin does not match configured target origin")
+
+        page = self._ensure_browser()
 
         if self._last_nav_at is not None and self._settings.min_interval_seconds > 0.0:
             elapsed = self._monotonic() - self._last_nav_at
@@ -401,7 +415,7 @@ class PlaywrightSource:
                 self._sleep(remaining)
         self._last_nav_at = self._monotonic()
 
-        adapter = _PlaywrightPageAdapter(self._page)
+        adapter = _PlaywrightPageAdapter(page)
         return drive_catalogue_pass(
             adapter,
             url,
